@@ -1,0 +1,1288 @@
+//! The popup and the settings: what they know, and what happens when something is pressed. How it looks is in the files below.
+
+use eframe::egui::{self, Color32, Id, Key, Painter, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
+use popup::{
+    look::{self, BLUE, QUIET, ROOM, TEXT, WIDTH, bold, medium, white},
+    motion, paint,
+    platform::{self, Event, Window},
+};
+use scenes::{
+    cues::Cue,
+    NAME,
+    dim::Night,
+    glow::Monitor,
+    keeper::{Heard, Keeper, Say, Shared, hold},
+    places::{self, Desk, Place},
+    icons::Icon,
+    logos,
+    pretend::Pretend,
+    scene::{self, Back, Kept, Keys, Look, Now, Scene, Screens, Speaker},
+    scenery,
+    switch::{self, Outcome, Step},
+    system::{Output, System},
+    watch::{self, Watcher},
+    windows_system::Pc,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+mod parts;
+#[cfg(test)]
+mod pictures;
+mod popup_page;
+mod settings;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod desk_tests;
+
+use parts::*;
+
+pub const SETTINGS: Vec2 = vec2(860.0, 580.0);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Page {
+    Main,
+    Menu,
+}
+
+/// Where sound, screens and apps come from.
+#[derive(Clone)]
+pub enum Source {
+    Real,
+    MadeUp(Pretend),
+}
+
+impl Source {
+    /// For the thread it's asked on.
+    fn system(&self) -> Box<dyn System> {
+        match self {
+            Self::Real => Box::new(Pc::new()),
+            Self::MadeUp(pc) => Box::new(pc.clone()),
+        }
+    }
+}
+
+/// What a switch does about the apps it closes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Closing {
+    /// Asks before anything changes, if there's something to close.
+    AskFirst,
+    Yes,
+    No,
+    /// Leaves them open and asks once the rest is done, as nobody may be looking.
+    AskAfter,
+}
+
+enum Job {
+    Scene(Scene, Closing),
+    Back(Back),
+    /// Asks these to close once more.
+    Close(Vec<scene::App>),
+}
+
+/// A switch that's going on.
+struct Run {
+    /// The card it's shown on.
+    id: Option<String>,
+    step: Option<Step>,
+    /// It leaves the question about closing for the end.
+    after: bool,
+    back: bool,
+    /// It puts windows in their places.
+    puts: bool,
+    news: mpsc::Receiver<News>,
+}
+
+enum News {
+    Step(Step),
+    /// These would be closed. Nothing has changed yet.
+    Asks(Vec<scene::App>),
+    /// With what's on and what the way back is from now on.
+    Done(Result<(Outcome, Now), String>),
+}
+
+/// What Windows was asked for the settings.
+enum Found {
+    Outputs(Vec<Output>),
+    Mics(Vec<Output>),
+    /// The monitors that are on, where they are, and how many are connected.
+    Monitors(Vec<Monitor>, Vec<Desk>, usize),
+    /// How the windows are now, for this scene, and what was left out.
+    Places(String, Vec<Place>, Vec<String>),
+    /// What didn't work with the windows of apps that this scene opened.
+    Late(String, Vec<String>),
+    /// This scene has begun to dim the monitors.
+    Dims(String),
+    /// How a monitor was before a slider changed it, while this scene is on.
+    Was(Option<String>, switch::Before),
+    /// This scene comes by itself.
+    Came(String),
+    Saved(Result<(), String>),
+    Loaded(Result<Vec<Scene>, String>),
+    Apps(Vec<scene::App>),
+    Icon(String, Option<image::RgbaImage>),
+    /// That was all of them.
+    Icons,
+}
+
+struct Toast {
+    words: String,
+    since: Instant,
+    /// Its button was pressed then, so it's going.
+    over: Option<Instant>,
+    undo: Option<Undo>,
+    /// It has a button that stops the dimming for now.
+    not_now: bool,
+    /// Nothing to worry about.
+    good: bool,
+}
+
+/// A picture that's moving.
+struct Moving {
+    texture: TextureHandle,
+    dots: Vec<u8>,
+    of: (Look, [usize; 2]),
+    drawn: f64,
+}
+
+impl Toast {
+    /// How long it takes to go.
+    const OUT: f32 = 0.2;
+
+    fn new(words: impl Into<String>) -> Self {
+        Self { words: words.into(), since: Instant::now(), over: None, undo: None, not_now: false, good: false }
+    }
+
+    fn good(words: impl Into<String>) -> Self {
+        Self { good: true, ..Self::new(words) }
+    }
+
+    fn with(self, undo: Undo) -> Self {
+        Self { undo: Some(undo), ..self }
+    }
+}
+
+/// How it was before.
+enum Undo {
+    /// All of the scenes, as some of them went.
+    All(Vec<Scene>, Now),
+    /// Only this one.
+    One(Box<Scene>),
+}
+
+/// Apps that a scene would close, before anything has changed.
+struct Question {
+    id: String,
+    apps: Vec<scene::App>,
+}
+
+pub struct App {
+    ctx: egui::Context,
+    window: Window,
+    folder: PathBuf,
+    source: Source,
+    events: mpsc::Receiver<Event>,
+    kept: Kept,
+    now: Now,
+
+    page: Page,
+    settings: Option<settings::Settings>,
+    run: Option<Run>,
+    /// What the last switch left out, until the popup closes.
+    skipped: Vec<String>,
+    /// Those that wouldn't close, until someone says what to do about it.
+    still: Vec<scene::App>,
+    /// They haven't been asked to close yet, as the scene came by itself.
+    unasked: bool,
+    question: Option<Question>,
+    /// Nobody pressed a card for what's going on now.
+    quietly: bool,
+    /// What the last scene opened. That it starts isn't news.
+    ours: Option<(Vec<scene::App>, Instant)>,
+
+    outputs: Vec<Output>,
+    mics: Vec<Output>,
+    /// The monitors that are on and how many are connected, once they've been asked.
+    here: Option<(Vec<Monitor>, usize)>,
+    /// The colour of each app's logo.
+    tints: HashMap<String, Color32>,
+    night: Shared,
+    /// Talks to the monitors outside of a switch. Only there once there's something to do.
+    keeper: Option<Keeper>,
+    /// Counts the switches, so that the windows of an earlier one stop being waited for.
+    turn: Arc<AtomicUsize>,
+    /// The scene that comes now does so by itself, and may take its time.
+    slowly: bool,
+    /// The scene that has begun to dim, until someone has seen it.
+    dims: Option<String>,
+    /// The scenes behind the keys that are listened for, and those whose keys another program has.
+    keyed: Vec<String>,
+    taken: HashSet<String>,
+    /// Looks out for scenes that come by themselves. Only there once one does.
+    watcher: Option<mpsc::Sender<Vec<Scene>>>,
+    apps: Option<Vec<scene::App>>,
+    finder: (mpsc::Sender<Found>, mpsc::Receiver<Found>),
+    icons: HashMap<String, Option<image::RgbaImage>>,
+    asked: HashSet<String>,
+    /// Icons to ask Windows for, all in one go.
+    wanted: Vec<scene::App>,
+    fetching: bool,
+    views: HashMap<(Look, u32, u32, bool), TextureHandle>,
+    /// The pictures that are moving now, and when each was last drawn.
+    lives: HashMap<Id, Moving>,
+    faces: HashMap<(String, u32), TextureHandle>,
+
+    toast: Option<Toast>,
+    along: bool,
+
+    unseen: bool,
+    hushed: bool,
+    open: bool,
+    opened: Instant,
+    had_focus: bool,
+    /// Apps that open take the focus. The popup stays until then, so that there's time to see how it went.
+    linger: Option<Instant>,
+    /// It's fading, and then it's hidden.
+    leaving: Option<Instant>,
+    size: Vec2,
+}
+
+/// What it was started with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Start {
+    /// A made-up PC, with its own name and files, so that it's never mixed up with the real one.
+    pub demo: bool,
+    /// Only for the demo: with its sounds on from the start.
+    pub sounds: bool,
+    /// Only for the demo: Night has just begun to dim.
+    pub dims: bool,
+    /// Only for the demo: the second monitor has been here before, but isn't now.
+    pub missing: bool,
+    pub quietly: bool,
+    /// Asks the copy that's running to stop. With `--demo` that's the demo, and never the real one.
+    pub quit: bool,
+}
+
+impl Start {
+    pub fn read(words: impl Iterator<Item = String>) -> Self {
+        let mut how = Self::default();
+        for word in words {
+            match word.as_str() {
+                "--demo" => how.demo = true,
+                "--sounds" => how.sounds = true,
+                "--dims" => how.dims = true,
+                "--missing" => how.missing = true,
+                "--minimized" => how.quietly = true,
+                "--quit" => how.quit = true,
+                _ => {}
+            }
+        }
+        how
+    }
+
+    /// Everything that Windows could take for the same app goes by this: the icon, the one copy that may run, the start-up entry.
+    pub fn name(self) -> &'static str {
+        if self.demo { "Scenes demo" } else { NAME }
+    }
+}
+
+/// The demo's own files. It starts afresh every time, so the last one's are thrown away.
+fn demo_folder() -> PathBuf {
+    let folder = std::env::temp_dir().join("scenes-demo");
+    for file in [Kept::file(&folder), Now::file(&folder), folder.join("night.json")] {
+        let _ = std::fs::remove_file(file);
+    }
+    folder
+}
+
+/// The three squares on their own, for the bar.
+fn tray_picture() -> platform::Picture {
+    let size = platform::icon_size();
+    let outside = |x: f32, y: f32, half: f32, round: f32| {
+        let (dx, dy) = (x.abs() - half + round, y.abs() - half + round);
+        dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - round
+    };
+    let three = [([0x7D, 0x62, 0xF2], 3.1f32), ([0x4C, 0x9B, 0xFF], 0.0), ([0xFF, 0xC7, 0x5C], -3.1)];
+    let dots = (0..size * size).flat_map(|i| {
+        let mut sum = [0u32; 4];
+        for part in 0..64 {
+            let at = |whole: usize, part: usize| (whole as f32 + (part as f32 + 0.5) / 8.0) / size as f32 * 16.0 - 8.0;
+            let (x, y) = (at(i % size, part % 8), at(i / size, part / 8));
+            // Whichever is in front, with a gap round it.
+            let front = three.iter().rev().map(|(ink, off)| (ink, outside(x - off, y + off, 4.1, 1.5))).find(|(_, far)| *far <= 0.8);
+            if let Some((ink, _)) = front.filter(|(_, far)| *far <= 0.0) {
+                (0..3).for_each(|c| sum[c] += ink[c]);
+                sum[3] += 1;
+            }
+        }
+        let whole = |c: usize| (sum[c] / sum[3].max(1)) as u8;
+        [whole(0), whole(1), whole(2), (sum[3] * 255 / 64) as u8]
+    });
+    platform::Picture { size, dots: dots.collect() }
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, how: Start) -> Self {
+        let Start { quietly, demo, sounds, dims, missing, .. } = how;
+        look::style(&cc.egui_ctx);
+        let window = Window::of(cc);
+        let (tell, events) = mpsc::channel();
+        let (folder, source) = if demo {
+            let pc = Pretend::for_show();
+            pc.change(|w| w.aloud = Some(scenes::windows_system::play));
+            (demo_folder(), Source::MadeUp(pc))
+        } else {
+            (platform::data_folder(), Source::Real)
+        };
+        let mut app = Self::with(cc.egui_ctx.clone(), window, folder, source, events);
+        if demo && sounds {
+            (app.kept.sounds, app.kept.still) = (true, false);
+        }
+        if demo && dims && let Some(night) = app.kept.scenes.iter_mut().find(|s| s.id == "night") {
+            // It's always noon there.
+            (night.bright, night.dusk) = (Some(30), Some(scenes::dim::Dusk { from: 12 * 60, until: 13 * 60, except: Vec::new() }));
+        }
+        if demo && missing {
+            let desk = scenes::pretend::World::default().desks.remove(1);
+            app.kept.monitors.push(scenes::glow::Known { id: desk.id, name: "Side Display".into(), answers: true, area: Some(desk.whole), main: false });
+        }
+        platform::set_anchor(app.kept.anchor);
+        platform::set_icon(tray_picture(), if demo { "Scenes demo" } else { NAME }.into());
+        let waker = cc.egui_ctx.clone();
+        platform::start_shell(window, move |event| {
+            let _ = tell.send(event);
+            waker.request_repaint();
+        });
+        if quietly {
+            app.hushed = true;
+            window.hide_once_drawn();
+        } else {
+            motion::settle(app.kept.still);
+            (app.unseen, app.open) = (false, true);
+            motion::begin(&cc.egui_ctx, opening());
+            // Windows may have given the focus to nobody.
+            platform::watch();
+            app.cue(Cue::Open);
+        }
+        app.listen();
+        app
+    }
+
+    fn with(ctx: egui::Context, window: Window, folder: PathBuf, source: Source, events: mpsc::Receiver<Event>) -> Self {
+        Self {
+            ctx,
+            window,
+            kept: Kept::load(&folder),
+            now: Now::load(&folder),
+            night: Arc::new(Mutex::new(Night::load(&folder))),
+            folder,
+            source,
+            events,
+            page: Page::Main,
+            settings: None,
+            run: None,
+            skipped: Vec::new(),
+            still: Vec::new(),
+            unasked: false,
+            question: None,
+            quietly: false,
+            ours: None,
+            outputs: Vec::new(),
+            mics: Vec::new(),
+            here: None,
+            tints: HashMap::new(),
+            keeper: None,
+            turn: Arc::default(),
+            slowly: false,
+            dims: None,
+            keyed: Vec::new(),
+            taken: HashSet::new(),
+            watcher: None,
+            apps: None,
+            finder: mpsc::channel(),
+            icons: HashMap::new(),
+            asked: HashSet::new(),
+            wanted: Vec::new(),
+            fetching: false,
+            views: HashMap::new(),
+            lives: HashMap::new(),
+            faces: HashMap::new(),
+            toast: None,
+            along: false,
+            unseen: true,
+            hushed: false,
+            open: false,
+            opened: Instant::now(),
+            had_focus: false,
+            linger: None,
+            leaving: None,
+            size: Vec2::ZERO,
+        }
+    }
+
+    fn real(&self) -> bool {
+        matches!(self.source, Source::Real)
+    }
+
+    // ------------------------------------------------------------ what comes in from outside
+
+    fn take_events(&mut self) {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                Event::Opened { menu } => {
+                    if self.leaving.take().is_some() {
+                        self.put_away();
+                    }
+                    self.cue(Cue::Open);
+                    motion::settle(self.kept.still);
+                    self.page = if menu { Page::Menu } else { Page::Main };
+                    // If it closed with a button held down, nobody heard it being let go.
+                    self.ctx.input_mut(|i| i.pointer = Default::default());
+                    (self.hushed, self.unseen, self.open, self.toast, self.linger) = (false, true, true, None, None);
+                    (self.opened, self.had_focus) = (Instant::now(), false);
+                    self.look_along();
+                    self.show_dims();
+                    let here = platform::anchor();
+                    if self.kept.anchor != here {
+                        self.kept.anchor = here;
+                        self.keep();
+                    }
+                }
+                Event::Shown => {
+                    self.unseen = false;
+                    motion::begin(&self.ctx, opening());
+                }
+                Event::Beside if self.settings.is_some() => {}
+                // There's something to watch here. Whoever clicks beside it after that still closes it.
+                Event::Beside if self.run.is_some() => platform::watch(),
+                Event::Beside => self.close(),
+                Event::Closed if self.settings.is_none() => self.close(),
+                Event::Closed => {}
+                Event::Keys(at) => {
+                    if let Some(id) = self.keyed.get(at).cloned() {
+                        self.quietly_to(&id, if self.kept.ask { Closing::AskAfter } else { Closing::Yes });
+                    }
+                }
+                Event::Middle | Event::Due => {}
+            }
+        }
+        // Should it not be drawn any more, it still has to go.
+        if self.leaving.is_some_and(|since| since.elapsed() > Duration::from_millis(500)) {
+            self.gone();
+        }
+        self.take_news();
+        while let Ok(found) = self.finder.1.try_recv() {
+            match found {
+                Found::Outputs(outputs) => self.outputs = outputs,
+                Found::Apps(apps) => self.apps = Some(apps),
+                Found::Icon(name, icon) => drop(self.icons.insert(name, icon)),
+                Found::Icons => self.fetching = false,
+                Found::Mics(mics) => self.mics = mics,
+                Found::Monitors(here, desks, connected) => {
+                    if self.kept.meet(&here) | self.kept.seat(&desks) {
+                        self.keep();
+                    }
+                    self.here = Some((here, connected));
+                }
+                Found::Places(id, places, left_out) => self.placed(&id, places, &left_out),
+                Found::Late(id, words) => {
+                    let (words, name) = (words.join(". "), self.kept.scene(&id).map(|s| s.name.clone()).unwrap_or_default());
+                    if self.open { self.say(words) } else { self.notify(format!("{name} is on"), words) }
+                }
+                Found::Dims(id) => self.dimming(id),
+                Found::Was(scene, before) => {
+                    if scene == self.now.active && let Some(back) = &mut self.now.back {
+                        let was = back.before.clone();
+                        back.before.fill(&before);
+                        if back.before != was {
+                            self.keep_now();
+                        }
+                    }
+                }
+                Found::Came(id) => self.came(&id),
+                Found::Saved(Ok(())) => self.toast = Some(Toast::good("Saved")),
+                Found::Saved(Err(why)) | Found::Loaded(Err(why)) => self.say(why),
+                Found::Loaded(Ok(scenes)) => self.replace(scenes, "Scenes loaded"),
+            }
+        }
+    }
+
+    /// Only if sounds are wanted.
+    fn cue(&self, cue: Cue) {
+        if self.kept.sounds && self.kept.loud > 0 {
+            let loud = self.kept.loud;
+            self.ask(move |pc, _| pc.play(cue, loud));
+        }
+    }
+
+    /// Asks Windows something on another thread.
+    fn ask(&self, what: impl FnOnce(&mut dyn System, &dyn Fn(Found)) + Send + 'static) {
+        let (source, send, ctx) = (self.source.clone(), self.finder.0.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            what(&mut *source.system(), &|found| {
+                let _ = send.send(found);
+                ctx.request_repaint();
+            });
+        });
+    }
+
+    fn fetch_icons(&mut self) {
+        if self.fetching || self.wanted.is_empty() {
+            return;
+        }
+        self.fetching = true;
+        let wanted = std::mem::take(&mut self.wanted);
+        self.ask(move |pc, tell| {
+            for app in wanted {
+                tell(Found::Icon(app.name.clone(), pc.picture(&app)));
+            }
+            tell(Found::Icons);
+        });
+    }
+
+    fn keep(&mut self) {
+        if let Err(why) = self.kept.save(&self.folder) {
+            self.say(format!("Not saved. {why}"));
+        }
+        self.listen();
+    }
+
+    // ------------------------------------------------------------ scenes that come without a click
+
+    /// Listens for the scenes' keys, and looks out for those that come by themselves.
+    fn listen(&mut self) {
+        let keys: Vec<(String, Keys)> = self.kept.scenes.iter().filter_map(|s| Some((s.id.clone(), s.keys?))).collect();
+        let refused = self.set_keys(&keys.iter().map(|(_, keys)| *keys).collect::<Vec<_>>());
+        self.keyed = keys.into_iter().map(|(id, _)| id).collect();
+        self.taken = refused.into_iter().map(|at| self.keyed[at].clone()).collect();
+        self.tend();
+
+        let watched: Vec<Scene> = self.kept.scenes.iter().filter(|s| s.watches()).cloned().collect();
+        if self.watcher.is_none() {
+            if watched.is_empty() {
+                return;
+            }
+            let (send, scenes) = mpsc::channel::<Vec<Scene>>();
+            self.watcher = Some(send);
+            self.ask(move |pc, tell| {
+                let mut watcher = Watcher::default();
+                let mut watched = Vec::new();
+                loop {
+                    // With nothing to look out for it sleeps until there is.
+                    let news = match watch::rest(&watched) {
+                        Some(long) => scenes.recv_timeout(long),
+                        None => scenes.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+                    };
+                    match news {
+                        Ok(now) => watched = now,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                    if let Some(id) = watcher.look(pc, &watched) {
+                        tell(Found::Came(id));
+                    }
+                }
+            });
+        }
+        if let Some(watcher) = &self.watcher {
+            let _ = watcher.send(watched);
+        }
+    }
+
+    /// Gives back which of them another program has.
+    fn set_keys(&self, keys: &[Keys]) -> Vec<usize> {
+        match &self.source {
+            Source::Real => platform::set_keys(keys.iter().map(|k| (u32::from(k.with), u32::from(k.key))).collect()),
+            Source::MadeUp(pc) => {
+                let taken = pc.world().taken;
+                keys.iter().enumerate().filter(|(_, k)| taken.contains(k)).map(|(at, _)| at).collect()
+            }
+        }
+    }
+
+    fn came(&mut self, id: &str) {
+        let Some(scene) = self.kept.scene(id) else { return };
+        // It may have been told off while the word was on its way. And an app that a scene has just opened isn't a reason to leave it.
+        let ours = |app: &scene::App| self.ours.as_ref().is_some_and(|(apps, when)| when.elapsed() < Duration::from_secs(60) && apps.iter().any(|one| one.same(app)));
+        let wanted = scene.at.is_some() || scene.starts.as_ref().is_some_and(|app| !ours(app));
+        if wanted && self.now.active.as_deref() != Some(id) {
+            self.slowly = true;
+            self.quietly_to(id, Closing::AskAfter);
+            self.slowly = false;
+        }
+    }
+
+    // ------------------------------------------------------------ brightness outside of a switch
+
+    /// Never waits for a switch that's going on.
+    fn night(&self) -> Option<(bool, bool)> {
+        self.night.try_lock().ok().map(|night| (night.owes(), night.paused()))
+    }
+
+    fn keeper(&mut self) -> &Keeper {
+        let (source, send, ctx) = (self.source.clone(), self.finder.0.clone(), self.ctx.clone());
+        let night = self.night.clone();
+        self.keeper.get_or_insert_with(|| {
+            Keeper::start(move || source.system(), night, move |heard| {
+                let _ = send.send(match heard {
+                    Heard::Dims(scene) => Found::Dims(scene),
+                    Heard::Was(scene, before) => Found::Was(scene, before),
+                });
+                ctx.request_repaint();
+            })
+        })
+    }
+
+    /// Tells the one who looks after the monitors what's on and which scenes dim by themselves. While switching that's not known yet.
+    fn tend(&mut self) {
+        if self.run.is_some() {
+            return;
+        }
+        let (timers, active) = (self.kept.timers(), self.now.active.clone());
+        if self.keeper.is_some() || !timers.is_empty() || self.night().is_none_or(|(owes, _)| owes) {
+            self.keeper().say(Say::Look(timers, active));
+        }
+    }
+
+    fn dimming(&mut self, id: String) {
+        let Some(name) = self.kept.scene(&id).map(|s| s.name.clone()) else { return };
+        self.dims = Some(id);
+        self.cue(Cue::Dim);
+        if self.open {
+            self.show_dims();
+        } else if self.kept.tell {
+            self.notify("Dimming".into(), format!("{name} dims your screens now. Open Scenes to stop it."));
+        }
+    }
+
+    /// Said once, with a way to stop it.
+    fn show_dims(&mut self) {
+        let Some(name) = self.dims.take().and_then(|id| self.kept.scene(&id).map(|s| s.name.clone())) else { return };
+        if self.night().is_some_and(|(owes, paused)| owes && !paused) {
+            self.toast = Some(Toast { not_now: true, ..Toast::good(format!("Dimming for {name}")) });
+        }
+    }
+
+    /// Which monitors there are takes them a moment to say.
+    fn look_around(&self) {
+        self.ask(|pc, tell| {
+            let (desks, connected) = (pc.desks(), pc.connected());
+            tell(Found::Monitors(pc.monitors(), desks, connected));
+        });
+    }
+
+    /// Without the popup. What it has to say comes as a message.
+    fn quietly_to(&mut self, id: &str, closing: Closing) {
+        if self.run.is_none()
+            && let Some(scene) = self.kept.scene(id).cloned()
+        {
+            self.start(Job::Scene(scene, closing));
+            self.quietly = true;
+        }
+    }
+
+    // ------------------------------------------------------------ scenes that go
+
+    /// Other scenes in place of all of these, with a way back.
+    fn replace(&mut self, scenes: Vec<Scene>, words: &str) {
+        if self.run.is_some() || scenes.is_empty() {
+            return;
+        }
+        self.arrive(&scenes);
+        let undo = Undo::All(std::mem::replace(&mut self.kept.scenes, scenes), self.now.clone());
+        if self.now.active.as_ref().is_some_and(|id| self.kept.scene(id).is_none()) {
+            self.now.active = None;
+            self.still.clear();
+        }
+        if let Some(back) = &mut self.now.back
+            && back.scene.as_ref().is_some_and(|id| self.kept.scene(id).is_none())
+        {
+            back.scene = None;
+        }
+        self.keep_now();
+        self.toast = Some(Toast::new(words).with(undo));
+        self.keep();
+    }
+
+    /// Those that aren't there yet will fade in.
+    fn arrive(&self, scenes: &[Scene]) {
+        for scene in scenes.iter().filter(|s| self.kept.scene(&s.id).is_none()) {
+            motion::begin(&self.ctx, settings::side_id(&scene.id).with("new"));
+        }
+    }
+
+    fn undo(&mut self) {
+        let Some(toast) = &mut self.toast else { return };
+        toast.over = Some(Instant::now());
+        match toast.undo.take() {
+            None => return,
+            Some(Undo::One(was)) => return self.put_back(*was),
+            Some(Undo::All(scenes, now)) => {
+                // A scene that was switched to since then is still the one that's on.
+                if self.now.active.is_none() {
+                    self.now = now;
+                    self.keep_now();
+                }
+                self.arrive(&scenes);
+                self.kept.scenes = scenes;
+            }
+        }
+        self.keep();
+    }
+
+    fn keep_now(&mut self) {
+        if let Err(why) = self.now.save(&self.folder) {
+            self.say(format!("Not saved. {why}"));
+        }
+    }
+
+    fn say(&mut self, words: impl Into<String>) {
+        self.toast = Some(Toast::new(words));
+    }
+
+    // ------------------------------------------------------------ starting with Windows
+
+    fn look_along(&mut self) {
+        if self.real() {
+            self.along = platform::starts_with_windows();
+        }
+    }
+
+    /// The made-up PC only remembers it.
+    fn flip_along(&mut self) {
+        if !self.real() {
+            self.along ^= true;
+            return;
+        }
+        if platform::set_starts_with_windows(!self.along).is_err() {
+            self.say("Windows refused that");
+        }
+        self.look_along();
+    }
+
+    // ------------------------------------------------------------ switching
+
+    fn start(&mut self, job: Job) {
+        if self.run.is_some() {
+            return;
+        }
+        let id = match &job {
+            Job::Scene(scene, _) => Some(scene.id.clone()),
+            Job::Back(back) => back.scene.clone().or_else(|| self.now.active.clone()),
+            Job::Close(_) => self.now.active.clone(),
+        };
+        let after = matches!(&job, Job::Scene(_, Closing::AskAfter));
+        let back = matches!(&job, Job::Back(_));
+        let puts = matches!(&job, Job::Scene(scene, _) if scene.puts && !scene.windows().is_empty());
+        // The last one may have left these where it ended.
+        motion::jump(&self.ctx, progress(), 0.0);
+        forget_words(&self.ctx, step_words());
+        let (send, news) = mpsc::channel();
+        let (ctx, source, kept, now, folder) = (self.ctx.clone(), self.source.clone(), self.kept.clone(), self.now.clone(), self.folder.clone());
+        let (night, slowly, finder) = (self.night.clone(), self.slowly, self.finder.0.clone());
+        let turn = self.turn.clone();
+        let mine = turn.fetch_add(1, Ordering::Relaxed) + 1;
+        std::thread::spawn(move || {
+            let tell = |news| {
+                let _ = send.send(news);
+                ctx.request_repaint();
+            };
+            let mut say = |step| tell(News::Step(step));
+            let mut pc = source.system();
+            let cue = |pc: &mut dyn System, cue| {
+                if kept.sounds && kept.loud > 0 {
+                    pc.play(cue, kept.loud);
+                }
+            };
+            let mut late = None;
+            let end = match job {
+                Job::Scene(scene, closing) => {
+                    let open = if matches!(closing, Closing::AskFirst | Closing::AskAfter) { switch::open_ones(&mut *pc, &scene.closes) } else { Vec::new() };
+                    if closing == Closing::AskFirst && !open.is_empty() {
+                        return tell(News::Asks(open));
+                    }
+                    cue(&mut *pc, Cue::Switch);
+                    let mut next = now.clone();
+                    let mut keep = |before: &switch::Before| {
+                        next = switch::after(&now, &scene.id, before);
+                        // Written down before anything changes. The scene only counts as on once it's done.
+                        Now { active: now.active.clone(), back: next.back.clone() }.save(&folder)
+                    };
+                    let out = hold(&night).to_scene(&mut *pc, &scene, &kept, slowly, closing == Closing::Yes, &mut keep, &mut say);
+                    late = out.as_ref().ok().map(|out| (scene.clone(), out.late.clone()));
+                    out.map(|out| (Outcome { still: if closing == Closing::AskAfter { open } else { out.still }, ..out }, next))
+                }
+                Job::Back(back) => {
+                    cue(&mut *pc, Cue::Back);
+                    Ok((hold(&night).back(&mut *pc, back.scene.as_deref(), &back.before, &kept, &mut say), Now { active: back.scene, back: None }))
+                }
+                Job::Close(apps) => Ok((switch::close(&mut *pc, &apps, kept.patience, &mut say), now)),
+            };
+            tell(News::Done(end));
+            if let Some((scene, apps)) = late.filter(|(_, apps)| !apps.is_empty()) {
+                let words = switch::late(&mut *pc, &scene, &apps, &|| turn.load(Ordering::Relaxed) == mine);
+                if !words.is_empty() {
+                    let _ = finder.send(Found::Late(scene.id, words));
+                    ctx.request_repaint();
+                }
+            }
+        });
+        (self.skipped, self.still, self.unasked, self.question, self.quietly) = (Vec::new(), Vec::new(), false, None, false);
+        self.run = Some(Run { id, step: None, after, back, puts, news });
+    }
+
+    fn switch_to(&mut self, id: &str) {
+        self.switch_with(id, if self.kept.ask { Closing::AskFirst } else { Closing::Yes });
+    }
+
+    fn switch_with(&mut self, id: &str, closing: Closing) {
+        if let Some(scene) = self.kept.scene(id).cloned() {
+            self.start(Job::Scene(scene, closing));
+        }
+    }
+
+    fn go_back(&mut self) {
+        if let Some(back) = self.now.back.clone() {
+            self.start(Job::Back(back));
+        }
+    }
+
+    fn take_news(&mut self) {
+        let Some(run) = &mut self.run else { return };
+        let mut end = None;
+        loop {
+            match run.news.try_recv() {
+                Ok(News::Step(step)) => run.step = Some(step),
+                Ok(News::Done(what)) => end = Some(what),
+                Ok(News::Asks(apps)) => {
+                    self.question = run.id.clone().map(|id| Question { id, apps });
+                    self.run = None;
+                    self.cue(Cue::Look);
+                    return;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                // It never got to say how it ended.
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    end = end.or(Some(Err("Something went wrong".into())));
+                    break;
+                }
+            }
+        }
+        let Some(end) = end else { return };
+        let after = self.run.as_ref().is_some_and(|run| run.after);
+        let back = self.run.as_ref().is_some_and(|run| run.back);
+        let puts = self.run.as_ref().is_some_and(|run| run.puts);
+        let went_to = self.run.take().and_then(|run| run.id).filter(|_| self.quietly);
+        match end {
+            Ok((outcome, now)) => {
+                self.now = now;
+                self.keep_now();
+                (self.skipped, self.still) = (outcome.skipped, outcome.still);
+                self.unasked = after && !self.still.is_empty();
+                self.ours = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).map(|s| (s.opens.clone(), Instant::now()));
+            }
+            Err(why) => self.skipped = vec![why],
+        }
+        self.tend();
+        if self.settings.is_some() {
+            self.look_around();
+        }
+        motion::begin(&self.ctx, notes());
+        if !self.skipped.is_empty() || !self.still.is_empty() {
+            self.cue(Cue::Look);
+        } else if !back {
+            self.cue(if puts { Cue::Placed } else { Cue::Done });
+        }
+        let long = if self.skipped.is_empty() && self.still.is_empty() { 5 } else { 20 };
+        (self.linger, self.had_focus) = (Some(Instant::now() + Duration::from_secs(long)), false);
+        if self.settings.is_some() {
+            // The cards that say so are on the popup.
+            if let Some(words) = self.still_words().into_iter().chain(self.skipped.drain(..)).reduce(|all, one| format!("{all}. {one}")) {
+                self.say(words);
+            }
+        } else if !self.open && let Some(words) = self.still_words().or_else(|| self.skipped.first().cloned()) {
+            let title = went_to.and_then(|id| self.kept.scene(&id)).map_or_else(|| NAME.into(), |scene| format!("{} is on", scene.name));
+            self.notify(title, words);
+        } else if !self.open && self.kept.tell && let Some(scene) = went_to.and_then(|id| self.kept.scene(&id)) {
+            self.notify(format!("{} is on", scene.name), "Switched by itself".into());
+        }
+    }
+
+    /// The made-up PC only writes it down.
+    fn notify(&self, title: String, words: String) {
+        match &self.source {
+            Source::Real => platform::notify(tray_picture(), title, words),
+            Source::MadeUp(pc) => pc.change(|w| w.log.push(format!("message {title}: {words}"))),
+        }
+    }
+
+    fn still_words(&self) -> Option<String> {
+        let one = self.still.len() == 1;
+        (!self.still.is_empty()).then(|| format!("{} {} still open", named(&self.still), if one { "is" } else { "are" }))
+    }
+
+    /// What the button that undoes the last switch says.
+    fn back_says(&self) -> Option<String> {
+        let back = self.now.back.as_ref()?;
+        let scene = back.scene.as_ref().filter(|id| self.now.active.as_ref() != Some(id)).and_then(|id| self.kept.scene(id));
+        Some(scene.map_or_else(|| "Go back".into(), |scene| format!("Go back to {}", scene.name)))
+    }
+
+    // ------------------------------------------------------------ pictures
+
+    /// The same, moving gently while `on`. At rest it's just that picture again, and nothing is drawn for it.
+    fn living(&mut self, painter: &Painter, rect: Rect, size: Vec2, radius: f32, look: Look, id: Id, on: bool) {
+        let ctx = painter.ctx().clone();
+        let much = motion::turn(&ctx, id.with("life"), on && !motion::calm(), 0.5);
+        if much <= 0.0 || motion::calm() {
+            self.lives.remove(&id);
+            return self.view_of(painter, rect, size, radius, look, true);
+        }
+        ctx.request_repaint_after(motion::BEAT);
+        let now = ctx.input(|i| i.time);
+        let size = (size * ctx.pixels_per_point()).round();
+        let size = [size.x as usize, size.y as usize];
+        let life = scenery::Life { much, at: (now % scenery::ROUND) as f32 };
+        let paint = |dots: &[u8]| egui::ColorImage::from_rgb(size, dots);
+        match self.lives.get_mut(&id).filter(|moving| moving.of == (look, size)) {
+            // A fast screen asks more often than anyone can see.
+            Some(moving) if (now - moving.drawn).abs() > 0.012 => {
+                scenery::stir(&mut moving.dots, look, size[0], size[1], 0.62, life);
+                moving.texture.set(paint(&moving.dots), egui::TextureOptions::LINEAR);
+                moving.drawn = now;
+            }
+            Some(_) => {}
+            None => {
+                let dots = scenery::picture(look, size[0], size[1], 0.62, life);
+                let texture = ctx.load_texture("life", paint(&dots), egui::TextureOptions::LINEAR);
+                self.lives.insert(id, Moving { texture, dots, of: (look, size), drawn: now });
+            }
+        }
+        cover(painter, rect, round(radius), &self.lives[&id].texture, Color32::WHITE);
+    }
+
+    /// A scene's picture in this box, made once for each size.
+    fn view(&mut self, painter: &Painter, rect: Rect, radius: f32, look: Look, dark: bool) {
+        self.view_of(painter, rect, rect.size(), radius, look, dark);
+    }
+
+    /// `size` is what it's made for, if the box is a little more or less just now.
+    fn view_of(&mut self, painter: &Painter, rect: Rect, size: Vec2, radius: f32, look: Look, dark: bool) {
+        let scale = painter.ctx().pixels_per_point();
+        let size = (size * scale).round();
+        let key = (look, size.x as u32, size.y as u32, dark);
+        let texture = self.views.entry(key).or_insert_with(|| {
+            let dots = scenery::picture(look, size.x as usize, size.y as usize, if dark { 0.62 } else { 0.0 }, scenery::Life::default());
+            painter.ctx().load_texture("view", egui::ColorImage::from_rgb([size.x as usize, size.y as usize], &dots), egui::TextureOptions::LINEAR)
+        });
+        cover(painter, rect, round(radius), texture, Color32::WHITE);
+    }
+
+    /// An app's logo, its own icon, or its first letter.
+    fn logo(&mut self, painter: &Painter, middle: Pos2, size: f32, app: &scene::App, ink: f32) {
+        let ctx = painter.ctx().clone();
+        let across = (size * ctx.pixels_per_point()).round() as u32;
+        let rect = Rect::from_center_size(middle, Vec2::splat(size));
+        let key = (app.name.clone(), across);
+        if !self.faces.contains_key(&key) {
+            let plain = app.name.to_lowercase().replace(' ', "");
+            let known = logos::find(&app.exe).or_else(|| logos::find(&plain)).and_then(logos::pixels);
+            let picture = known.or_else(|| self.icons.get(&app.name).cloned().flatten());
+            let Some(picture) = picture else {
+                if self.asked.insert(app.name.clone()) {
+                    self.wanted.push(app.clone());
+                    ctx.request_repaint();
+                }
+                let mut painter = painter.clone();
+                painter.multiply_opacity(ink);
+                return letter(&painter, rect, size * 0.27, &app.name, own_colour(&app.name));
+            };
+            let small = image::imageops::resize(&premultiplied(picture), across, across, image::imageops::FilterType::CatmullRom);
+            let dots = egui::ColorImage::from_rgba_premultiplied([across as usize; 2], small.as_raw());
+            self.faces.insert(key.clone(), ctx.load_texture(&app.name, dots, egui::TextureOptions::LINEAR));
+        }
+        cover(painter, rect, round(0.0), &self.faces[&key], Color32::WHITE.gamma_multiply(ink));
+    }
+
+    // ------------------------------------------------------------ a frame
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.fetch_icons();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close();
+        }
+        if self.settings.is_some() {
+            self.draw_settings(ui);
+            if self.settings.is_some() {
+                let size = (SETTINGS * ctx.pixels_per_point()).round();
+                self.window.centre((size.x as i32, size.y as i32));
+            }
+            return;
+        }
+        let whole = self.whole();
+        let sheet = Rect::from_min_size(Pos2::ZERO, whole).shrink(ROOM);
+        let (focused, escape, beside) = ctx.input(|i| {
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at));
+            (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
+        });
+        let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
+        if focused && !self.had_focus {
+            self.had_focus = true;
+            platform::has_focus();
+        }
+        let mut gone = escape || beside || left && self.run.is_none();
+        if let Some(until) = self.linger.filter(|_| self.open && !focused && self.run.is_none()) {
+            let rest = until.saturating_duration_since(Instant::now());
+            gone |= rest.is_zero();
+            ctx.request_repaint_after(rest);
+        }
+        gone &= self.leaving.is_none();
+        if gone {
+            self.close();
+        } else if !focused && self.had_focus && self.run.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(260).saturating_sub(self.opened.elapsed()));
+        }
+        let open = if self.unseen { 0.0 } else { motion::run(&ctx, opening(), motion::SMOOTH).map_or(1.0, |gone| motion::ease(gone / motion::SMOOTH)) };
+        let mut there = open;
+        if self.leaving.is_some() {
+            let Some(gone) = motion::run(&ctx, leaving(), motion::QUICK) else { return self.gone() };
+            there *= 1.0 - motion::ease(gone / motion::QUICK);
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+            let sheet = sheet.translate(vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open) + 4.0 * (open - there))));
+            ui.multiply_opacity(there);
+            look::sheet(ui.painter(), sheet);
+            match self.page {
+                Page::Menu => self.menu(ui, sheet),
+                Page::Main => self.main(ui, sheet),
+            }
+            self.draw_toast(ui, sheet);
+            if self.leaving.is_some() {
+                // Nothing on it can be pressed any more.
+                ui.interact(sheet, Id::unique("leaving"), Sense::click_and_drag());
+            }
+        });
+        if self.settings.is_some() {
+            // It becomes another window from the next frame on.
+            return;
+        }
+        let size = if gone { whole } else { self.whole() };
+        let size = (size * ctx.pixels_per_point()).round();
+        if size != self.size {
+            self.size = size;
+            ctx.request_repaint();
+        }
+        if !self.hushed {
+            self.window.place(Some((size.x as i32, size.y as i32)));
+        }
+    }
+
+    fn draw_toast(&mut self, ui: &egui::Ui, area: Rect) {
+        let Some(toast) = &self.toast else { return };
+        #[allow(non_snake_case)]
+        let LONG: f32 = if toast.undo.is_some() || toast.not_now { 9.0 } else { 5.0 };
+        let gone = toast.since.elapsed().as_secs_f32();
+        let left = toast.over.map_or(LONG - gone, |over| if motion::calm() { 0.0 } else { Toast::OUT - over.elapsed().as_secs_f32() });
+        if left <= 0.0 {
+            self.toast = None;
+            return;
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs_f32((left - Toast::OUT).max(0.016)));
+        let there = if motion::calm() { 1.0 } else { motion::ease(gone / 0.14).min(left / Toast::OUT).clamp(0.0, 1.0) };
+        let over = toast.over.is_some();
+        let mut painter = ui.painter().clone();
+        painter.multiply_opacity(there);
+        // What's undone is gone by now, but it still says so on its way out.
+        if toast.undo.is_some() || toast.not_now || over {
+            let says = if toast.not_now { "Not now" } else { "Undo" };
+            let words = layout(&painter, &toast.words, bold(13.0), 260.0, TEXT);
+            let wide = button_width(ui, says, false);
+            let size = vec2(words.size().x + wide + 34.0, 42.0);
+            let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 14.0 - size.y / 2.0 + 4.0 * (1.0 - there)), size);
+            painter.add(look::SHADOW.as_shape(rect, round(13.0)));
+            painter.rect(rect, round(13.0), RAISED, Stroke::new(1.0, white(26)), egui::StrokeKind::Inside);
+            painter.galley(pos2(rect.left() + 16.0, rect.center().y - words.size().y / 2.0), words, TEXT);
+            let place = Rect::from_min_size(pos2(rect.right() - 7.0 - wide, rect.center().y - 14.0), vec2(wide, 28.0));
+            // So that a click between the words and the button doesn't reach what's below.
+            ui.interact(rect, Id::unique("toast"), Sense::click_and_drag());
+            if button(&fade(ui, there), place, Id::unique("undo"), says, None, Kind::Main, true) && !over {
+                if says == "Undo" {
+                    self.undo();
+                } else {
+                    if let Some(toast) = &mut self.toast {
+                        toast.over = Some(Instant::now());
+                    }
+                    self.keeper().say(Say::NotNow);
+                }
+            }
+            return;
+        }
+        let ink = if toast.good { TEXT } else { WARM };
+        let mut job = egui::text::LayoutJob::simple(toast.words.clone(), bold(13.0), ink, area.width() - 56.0);
+        job.halign = egui::Align::Center;
+        let galley = painter.layout_job(job);
+        let size = galley.size() + vec2(30.0, 17.0);
+        let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 14.0 - size.y / 2.0 + 4.0 * (1.0 - there)), size);
+        painter.add(look::SHADOW.as_shape(rect, round(12.0)));
+        painter.rect(rect, round(12.0), RAISED, Stroke::new(1.0, white(26)), egui::StrokeKind::Inside);
+        painter.galley(pos2(rect.center().x, rect.center().y - galley.size().y / 2.0), galley, ink);
+    }
+
+    fn close(&mut self) {
+        self.keep_name();
+        // Keys that were being chosen when it closed are let go of.
+        if self.settings.as_ref().is_some_and(settings::Settings::recording) {
+            self.listen();
+        }
+        if self.settings.take().is_some() {
+            self.put_away();
+            self.window.gather();
+            self.page = Page::Main;
+        } else if self.open && !motion::calm() {
+            if self.leaving.is_none() {
+                self.leaving = Some(Instant::now());
+                motion::begin(&self.ctx, leaving());
+            }
+            // Whatever happens from now on, nobody's looking at it.
+            (self.had_focus, self.open, self.linger) = (false, false, None);
+        } else if self.leaving.is_none() {
+            self.gone();
+        }
+    }
+
+    /// It has faded.
+    fn gone(&mut self) {
+        (self.leaving, self.unseen) = (None, true);
+        self.put_away();
+        self.window.hide();
+    }
+
+    fn put_away(&mut self) {
+        (self.had_focus, self.open, self.linger) = (false, false, None);
+        // What was left out was there to be read. What's still open stays a question.
+        self.skipped.clear();
+        self.question = None;
+    }
+
+    fn open_settings(&mut self, section: settings::Section) {
+        self.settings = Some(settings::Settings::at(section));
+        (self.page, self.open, self.toast, self.linger) = (Page::Main, true, None, None);
+        self.look_along();
+        self.ask(|pc, tell| {
+            tell(Found::Outputs(pc.outputs()));
+            tell(Found::Mics(pc.mics()));
+        });
+        self.look_around();
+        motion::begin(&self.ctx, settings::turned());
+        self.window.spread();
+        self.size = Vec2::ZERO;
+        self.ctx.request_repaint();
+    }
+
+    fn quit(&mut self) {
+        self.keep_name();
+        self.window.hide();
+        // The day comes back first, as nothing would do that until the next start.
+        if self.night().is_none_or(|(owes, _)| owes) && let Some(keeper) = &self.keeper {
+            keeper.end(Duration::from_secs(1));
+        }
+        platform::leave()
+    }
+}
+
+/// "Discord", "Steam and Discord" or "3 apps".
+fn named(apps: &[scene::App]) -> String {
+    match apps {
+        [one] => one.name.clone(),
+        [one, two] => format!("{} and {}", one.name, two.name),
+        more => format!("{} apps", more.len()),
+    }
+}
+
+/// So that see-through dots don't lend their colour to their neighbours when it's made smaller.
+fn premultiplied(mut picture: image::RgbaImage) -> image::RgbaImage {
+    for dot in picture.pixels_mut() {
+        (0..3).for_each(|c| dot[c] = (u32::from(dot[c]) * u32::from(dot[3]) / 255) as u8);
+    }
+    picture
+}
+
+impl eframe::App for App {
+    /// Also runs while the popup is hidden.
+    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+        self.take_events();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+}
+
+fn opening() -> Id {
+    Id::unique("opening")
+}
+
+fn leaving() -> Id {
+    Id::unique("leaving")
+}
+
+fn notes() -> Id {
+    Id::unique("notes")
+}
+
+fn progress() -> Id {
+    Id::unique("progress")
+}
+
+fn step_words() -> Id {
+    Id::unique("step words")
+}
+
+/// How far the wheel turned in this frame, up being more.
+fn notches(ctx: &egui::Context) -> f32 {
+    ctx.input(|i| {
+        let turned = i.events.iter().filter_map(|event| match event {
+            egui::Event::MouseWheel { unit, delta, .. } => Some(match unit {
+                egui::MouseWheelUnit::Point => delta.y / 50.0,
+                egui::MouseWheelUnit::Line => delta.y,
+                egui::MouseWheelUnit::Page => delta.y * 5.0,
+            }),
+            _ => None,
+        });
+        turned.sum()
+    })
+}
+
+/// A list or page that may be longer than its room. The wheel moves it over `area`. Gives back how far down it is.
+fn roll(ui: &egui::Ui, id: Id, scroll: &mut f32, area: Rect, all: f32, step: f32) -> f32 {
+    let more = (all - area.height()).max(0.0);
+    if more > 0.0 && ui.rect_contains_pointer(area) {
+        *scroll -= notches(ui.ctx()) * step;
+    }
+    *scroll = scroll.clamp(0.0, more);
+    motion::near(ui.ctx(), motion::follow(ui.ctx(), id, *scroll, motion::QUICK).min(more))
+}
+
+fn scroll_bar(painter: &Painter, area: Rect, all: f32, at: f32) {
+    let more = all - area.height();
+    if more > 0.5 {
+        let track = Rect::from_min_max(pos2(area.right() - 6.0, area.top() + 6.0), pos2(area.right() - 3.0, area.bottom() - 6.0));
+        let long = track.height() * area.height() / all;
+        painter.rect_filled(Rect::from_min_size(track.min + vec2(0.0, (track.height() - long) * at / more), vec2(3.0, long)), round(2.0), white(46));
+    }
+}

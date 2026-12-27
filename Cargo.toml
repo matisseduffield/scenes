@@ -1,0 +1,46 @@
+[workspace]
+members = [".", "popup"]
+
+[package]
+name = "scenes"
+version = "0.2.1"
+edition = "2024"
+rust-version = "1.95"
+description = "Sound, screens and apps for Play, Work and Night in one click"
+license = "MIT"
+repository = "https://github.com/matisseduffield/scenes"
+
+[dependencies]
+popup = { path = "popup" }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "glow"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-core = "0.62"
+# Sound and the list of apps are COM, which windows-sys has none of.
+windows = { version = "0.62", features = [
+  "Win32_Foundation", "Win32_Devices_FunctionDiscovery", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints",
+  "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+  "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
+] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Devices_Display", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true

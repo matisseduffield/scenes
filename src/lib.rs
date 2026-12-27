@@ -1,0 +1,24 @@
+//! Everything about scenes that can be tested without a window.
+
+pub mod cues;
+pub mod dim;
+pub mod disk;
+pub mod drawing;
+pub mod glow;
+pub mod icon;
+pub mod icons;
+pub mod keeper;
+pub mod logos;
+pub mod places;
+/// Stands in for Windows, for tests and `--demo`. It touches nothing.
+pub mod pretend;
+pub mod scene;
+pub mod scenery;
+pub mod switch;
+pub mod system;
+pub mod watch;
+/// The real sound, screens and apps. Nothing else in here changes anything on the PC.
+pub mod windows_desk;
+pub mod windows_system;
+
+pub const NAME: &str = "Scenes";

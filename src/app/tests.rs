@@ -1,0 +1,1063 @@
+//! The windows without a window: frames are run by hand on a made-up PC, and what's drawn is read back.
+
+use super::pictures::Paper;
+use super::*;
+use eframe::egui::{Event as E, RawInput, Shape};
+use settings::Section;
+
+pub struct Screen {
+    pub ctx: egui::Context,
+    pub app: App,
+    pub pc: Pretend,
+    tell: mpsc::Sender<Event>,
+    held: Option<mpsc::Sender<News>>,
+    time: f64,
+    pub texts: Vec<(String, Rect)>,
+    pub paper: Paper,
+    pub delay: Duration,
+    pub folder: PathBuf,
+}
+
+impl Screen {
+    pub fn new(scale: f32) -> Self {
+        static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let folder = std::env::temp_dir().join(format!("scenes-app-{}-{}", std::process::id(), MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&folder);
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(scale);
+        look::style(&ctx);
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+        let (tell, events) = mpsc::channel();
+        let window = Window::of(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let pc = Pretend::default();
+        let app = App::with(ctx.clone(), window, folder.clone(), Source::MadeUp(pc.clone()), events);
+        Self { ctx, app, pc, tell, held: None, time: 0.0, texts: Vec::new(), paper: Paper::default(), delay: Duration::MAX, folder }
+    }
+
+    pub fn open(&mut self, menu: bool) {
+        self.tell.send(Event::Opened { menu }).unwrap();
+        self.frame(Vec::new());
+        self.tell.send(Event::Shown).unwrap();
+        self.settle();
+    }
+
+    pub fn settings(&mut self, section: Section) {
+        self.open(false);
+        self.app.open_settings(section);
+        self.settle();
+    }
+
+    /// Until everything that runs on the side is done.
+    pub fn settle(&mut self) {
+        for _ in 0..400 {
+            self.frame(Vec::new());
+            if self.app.run.is_none() && !self.app.fetching && self.app.wanted.is_empty() && !(self.app.settings.is_some() && self.app.outputs.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.wait(0.6);
+    }
+
+    /// A switch that stays at this step.
+    pub fn hold(&mut self, id: &str, step: Step) {
+        let (send, news) = mpsc::channel();
+        self.held = Some(send);
+        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, puts: false, news });
+        self.wait(0.8);
+    }
+
+    pub fn tell(&self, event: Event) {
+        self.tell.send(event).unwrap();
+    }
+
+    /// A switch that has only just begun.
+    pub fn begin(&mut self, id: &str, step: Step) {
+        let (send, news) = mpsc::channel();
+        self.held = Some(send);
+        motion::jump(&self.ctx, progress(), 0.0);
+        forget_words(&self.ctx, step_words());
+        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, puts: false, news });
+    }
+
+    pub fn step(&mut self, step: Step) {
+        self.held.as_ref().unwrap().send(News::Step(step)).unwrap();
+    }
+
+    /// Clicks there without waiting for what comes of it.
+    pub fn quick(&mut self, at: Pos2) {
+        self.point(at);
+        self.button(at, true);
+        self.button(at, false);
+    }
+
+    pub fn size(&self) -> Vec2 {
+        if self.app.settings.is_some() { SETTINGS } else { self.app.whole() }
+    }
+
+    pub fn wait(&mut self, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as usize {
+            self.frame(Vec::new());
+        }
+    }
+
+    pub fn frame(&mut self, events: Vec<E>) {
+        self.time += 1.0 / 60.0;
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size())), time: Some(self.time), events, focused: true, ..Default::default() };
+        input.viewports.entry(input.viewport_id).or_default().focused = Some(true);
+        self.app.take_events();
+        let out = self.ctx.clone().run_ui(input, |ui| self.app.draw(ui));
+        self.delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX);
+        self.texts.clear();
+        fn read(shape: &Shape, clip: Rect, texts: &mut Vec<(String, Rect)>) {
+            match shape {
+                Shape::Vec(all) => all.iter().for_each(|s| read(s, clip, texts)),
+                Shape::Text(t) if !t.galley.text().is_empty() && t.opacity_factor > 0.05 && clip.intersects(t.visual_bounding_rect()) => texts.push((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => {}
+            }
+        }
+        for shape in &out.shapes {
+            read(&shape.shape, shape.clip_rect, &mut self.texts);
+        }
+        self.paper.take(out.textures_delta, out.shapes);
+        assert!(!self.texts.iter().any(|(t, _)| t.contains('🔥') || t.contains("use of")), "two things share an id: {:?}", self.words());
+    }
+
+    pub fn point(&mut self, at: Pos2) {
+        self.frame(vec![E::PointerMoved(at)]);
+        self.wait(0.4);
+    }
+
+    fn button(&mut self, at: Pos2, pressed: bool) {
+        self.frame(vec![E::PointerMoved(at), E::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() }]);
+    }
+
+    pub fn click(&mut self, at: Pos2) {
+        self.point(at);
+        self.button(at, true);
+        self.button(at, false);
+        self.wait(0.5);
+    }
+
+    pub fn place(&self, words: &str) -> Pos2 {
+        self.texts.iter().find(|(t, _)| t == words).unwrap_or_else(|| panic!("{words} isn't in {:?}", self.words())).1.center()
+    }
+
+    pub fn press(&mut self, words: &str) {
+        self.click(self.place(words));
+    }
+
+    pub fn press_first(&mut self, words: &str) {
+        self.press(words);
+    }
+
+    pub fn key(&mut self, key: Key) {
+        for pressed in [true, false] {
+            self.frame(vec![E::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+        }
+        self.wait(0.4);
+    }
+
+    /// Both held down with a letter or digit.
+    pub fn chord(&mut self, key: Key, modifiers: egui::Modifiers) {
+        self.frame(vec![E::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        self.wait(0.4);
+    }
+
+    pub fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.point(from);
+        self.button(from, true);
+        for step in 1..=20 {
+            self.frame(vec![E::PointerMoved(from + (to - from) * step as f32 / 20.0)]);
+        }
+        self.wait(0.3);
+        self.button(to, false);
+        self.wait(0.4);
+    }
+
+    pub fn scroll_down(&mut self) {
+        self.scroll(-30.0);
+    }
+
+    pub fn scroll_up(&mut self) {
+        self.scroll(30.0);
+    }
+
+    fn scroll(&mut self, lines: f32) {
+        self.frame(vec![E::PointerMoved(pos2(500.0, 400.0))]);
+        self.frame(vec![E::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, lines), phase: egui::TouchPhase::Move, modifiers: Default::default() }]);
+        self.wait(0.5);
+    }
+
+    pub fn select_all(&mut self) {
+        self.chord(Key::A, egui::Modifiers::COMMAND);
+    }
+
+    pub fn log(&self) -> Vec<String> {
+        self.pc.world().log
+    }
+
+    pub fn write(&mut self, text: &str) {
+        self.frame(vec![E::Text(text.into())]);
+        self.wait(0.4);
+    }
+
+    pub fn words(&self) -> Vec<&str> {
+        self.texts.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    pub fn has(&self, words: &str) -> bool {
+        self.words().contains(&words)
+    }
+
+    pub fn scene(id: &str) -> Section {
+        Section::Scene(id.into())
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// The two round buttons on a scene's picture.
+const COPY: Pos2 = pos2(860.0 - 28.0 - 72.0, 28.0);
+const BIN: Pos2 = pos2(860.0 - 28.0 - 36.0, 28.0);
+
+#[test]
+fn a_click_switches_and_the_pill_goes_back() {
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    screen.press("Play");
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("play"));
+    assert!(screen.has("Go back"), "there was no scene before: {:?}", screen.words());
+    screen.press("Night");
+    screen.settle();
+    screen.press("Close");
+    screen.settle();
+    assert!(screen.has("Go back to Play") && !screen.has("Go back"));
+    assert_eq!((screen.pc.world().on, screen.pc.world().sound.main), (1, "game".into()));
+    screen.press("Go back to Play");
+    screen.settle();
+    assert_eq!(screen.app.now, Now { active: Some("play".into()), back: None });
+    assert_eq!(screen.pc.world().on, 2);
+    assert_eq!(screen.pc.world().volumes[1], ("game".into(), 80), "as Play had it");
+    assert_eq!(Now::load(&screen.folder), screen.app.now);
+}
+
+#[test]
+fn the_way_back_is_still_there_after_a_restart() {
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    screen.press("Night");
+    screen.settle();
+    let again = App::with(screen.ctx.clone(), screen.app.window, screen.folder.clone(), Source::MadeUp(screen.pc.clone()), mpsc::channel().1);
+    assert_eq!(again.now, screen.app.now);
+    assert!(again.now.back.is_some());
+}
+
+#[test]
+fn it_says_what_it_is_doing() {
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    screen.hold("night", Step::Closing("Steam".into()));
+    assert!(screen.has("Closing Steam"));
+    // Nothing else can be started meanwhile.
+    screen.press("Play");
+    assert!(screen.pc.world().log.is_empty());
+}
+
+#[test]
+fn an_app_that_stays_open_can_be_left_or_asked_again() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.ask = false;
+    screen.pc.change(|w| {
+        w.open = vec!["Discord".into()];
+        w.stubborn = vec!["Discord".into()];
+    });
+    screen.open(false);
+    screen.press("Night");
+    screen.settle();
+    assert!(screen.has("Discord is still open") && screen.has("Leave it"));
+    screen.press("Try again");
+    screen.settle();
+    assert!(screen.has("Discord is still open"), "it said no twice");
+    screen.pc.change(|w| w.stubborn.clear());
+    screen.press("Try again");
+    screen.settle();
+    assert!(!screen.has("Discord is still open"));
+    assert!(!screen.pc.world().open.contains(&"Discord".into()));
+
+    screen.pc.change(|w| {
+        w.open = vec!["Discord".into()];
+        w.stubborn = vec!["Discord".into()];
+    });
+    screen.press("Night");
+    screen.settle();
+    screen.press("Leave it");
+    assert!(!screen.has("Discord is still open") && screen.has("Night"));
+    assert!(screen.pc.world().open.contains(&"Discord".into()));
+}
+
+#[test]
+fn what_is_missing_is_said_until_it_closes() {
+    let mut screen = Screen::new(1.0);
+    screen.pc.change(|w| w.outputs.truncate(1));
+    screen.open(false);
+    let before = screen.size();
+    screen.press("Play");
+    screen.settle();
+    assert!(screen.has("No headset found"));
+    assert!(screen.size().y > before.y);
+    screen.key(Key::Escape);
+    screen.open(false);
+    assert!(!screen.has("No headset found"));
+}
+
+#[test]
+fn nothing_is_drawn_again_once_it_is_still() {
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    screen.wait(1.0);
+    assert_eq!(screen.delay, Duration::MAX, "the popup rests");
+    for section in [Screen::scene("play"), Section::General, Section::About] {
+        let mut screen = Screen::new(1.0);
+        screen.settings(section.clone());
+        screen.wait(1.0);
+        assert_eq!(screen.delay, Duration::MAX, "{section:?} rests");
+    }
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    screen.press("Play");
+    screen.settle();
+    screen.key(Key::Escape);
+    screen.wait(0.5);
+    assert_eq!(screen.delay, Duration::MAX, "closed after a switch");
+}
+
+#[test]
+fn a_scene_is_changed_and_kept() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("play"));
+    screen.press("Speakers");
+    screen.press("Screens");
+    screen.press("Main only");
+    screen.press("Sound and apps");
+    screen.settle();
+    let scene = Kept::load(&screen.folder).scene("play").unwrap().clone();
+    assert_eq!((scene.speaker, scene.screens), (Speaker::Speakers, Screens::Main));
+    // The middle of the slider.
+    screen.click(pos2(184.0 + 24.0 + 14.0 + (628.0 - 64.0) / 2.0, 112.0 + 14.0 + 117.0));
+    assert_eq!(Kept::load(&screen.folder).scene("play").unwrap().volume, 50);
+    assert!(screen.pc.world().log.is_empty(), "changing a scene isn't switching to it");
+}
+
+#[test]
+fn apps_are_added_and_taken_off() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("night"));
+    screen.press_first("Add");
+    screen.settle();
+    assert!(screen.has("Night opens"));
+    screen.write("sla");
+    assert!(screen.has("Slack") && !screen.has("Zoom"));
+    screen.press("Slack");
+    let opens = |screen: &Screen| Kept::load(&screen.folder).scene("night").unwrap().opens.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    assert_eq!(opens(&screen), ["Spotify", "Slack"]);
+    screen.key(Key::Escape);
+    let at = screen.place("Slack") + vec2(16.0, -47.0);
+    screen.click(at);
+    assert_eq!(opens(&screen), ["Spotify"]);
+}
+
+#[test]
+fn an_app_is_never_opened_and_closed_by_one_scene() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("night"));
+    screen.press_first("Add");
+    screen.settle();
+    screen.write("disc");
+    screen.press("Discord");
+    let scene = screen.app.kept.scene("night").unwrap();
+    assert!(scene.opens.iter().any(|a| a.name == "Discord") && scene.closes.iter().all(|a| a.name != "Discord"));
+}
+
+#[test]
+fn a_new_scene_is_named_and_removed() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("play"));
+    screen.press("New scene");
+    screen.write("Film");
+    screen.key(Key::Enter);
+    assert_eq!(screen.app.kept.scenes[3].name, "Film");
+    assert!(screen.has("Switch to Film"));
+    screen.click(BIN);
+    assert!(screen.has("Remove Film?"));
+    screen.press("Keep");
+    assert_eq!(screen.app.kept.scenes.len(), 4);
+    screen.click(BIN);
+    screen.press("Remove");
+    assert_eq!(Kept::load(&screen.folder).scenes.len(), 3);
+    assert!(screen.has("Switch to Night") && screen.has("Film removed"));
+    screen.press("Undo");
+    assert_eq!(Kept::load(&screen.folder).scenes[3].name, "Film");
+    // It fades first.
+    std::thread::sleep(Duration::from_millis(230));
+    screen.frame(Vec::new());
+    assert!(!screen.has("Film removed"));
+}
+
+#[test]
+fn starting_with_windows_is_only_pretended() {
+    let mut screen = Screen::new(1.0);
+    screen.open(true);
+    screen.press("Start with Windows");
+    assert!(screen.app.along);
+    assert!(!platform::starts_with_windows());
+}
+
+#[test]
+fn the_banner_switches() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("night"));
+    screen.press("Switch to Night");
+    screen.settle();
+    assert!(screen.has("On now"));
+}
+
+#[test]
+fn many_scenes_scroll() {
+    let mut screen = Screen::new(1.0);
+    for _ in 0..12 {
+        screen.app.kept.add();
+    }
+    screen.open(false);
+    assert!(screen.size().y < 620.0);
+    screen.app.open_settings(Section::General);
+    screen.settle();
+    assert!(screen.has("About") && screen.has("Quit"));
+}
+
+#[test]
+fn a_choice_of_output_is_kept_and_a_guess_is_not() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Section::General);
+    assert!(screen.has("Sonar - Gaming") && screen.has("Studio Display"));
+    screen.press("Sounds");
+    assert_eq!(Kept::load(&screen.folder).headset, None, "what it goes by isn't written down as chosen");
+    screen.press("Speakers");
+    screen.press("Desk Mic");
+    let kept = Kept::load(&screen.folder);
+    assert_eq!((kept.headset, kept.speakers.as_deref()), (None, Some("mic")));
+    screen.key(Key::Escape);
+    assert!(screen.has("General") && screen.has("Desk Mic") && !screen.has("Studio Display"));
+    screen.settle();
+    assert_eq!(screen.log(), ["play Done 50"], "choosing changes nothing yet");
+}
+
+#[test]
+fn an_output_that_is_off_or_missing_says_so() {
+    let mut screen = Screen::new(1.0);
+    screen.pc.change(|w| w.outputs[2].off = true);
+    screen.settings(Section::General);
+    assert!(screen.has("Studio Display, switched off"));
+    screen.press("Speakers");
+    assert!(screen.has("Switched off"));
+    screen.pc.change(|w| drop(w.outputs.remove(2)));
+    screen.key(Key::Escape);
+    screen.press("Speakers");
+    screen.settle();
+    screen.key(Key::Escape);
+    assert!(screen.has("Not found"));
+    screen.press("Work");
+    screen.press("Switch to Work");
+    screen.settle();
+    assert!(screen.has("No speakers found"));
+}
+
+#[test]
+fn it_asks_before_it_closes_anything() {
+    let mut screen = Screen::new(1.0);
+    screen.pc.change(|w| w.open = vec!["Steam".into(), "Discord".into()]);
+    screen.open(false);
+    screen.press("Night");
+    screen.settle();
+    assert!(screen.has("Close Steam and Discord?"));
+    assert!(screen.log().is_empty(), "nothing has changed yet");
+    // Going away is a no to all of it.
+    screen.key(Key::Escape);
+    screen.open(false);
+    assert!(!screen.has("Close Steam and Discord?") && screen.app.now.active.is_none());
+    screen.press("Night");
+    screen.settle();
+    screen.press("Leave open");
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("night"));
+    assert!(!screen.log().iter().any(|l| l.starts_with("ask")) && !screen.has("Close"));
+    // Yes closes them.
+    screen.press("Work");
+    screen.settle();
+    assert!(screen.has("Close Steam?"));
+    screen.press("Close");
+    screen.settle();
+    assert!(screen.log().contains(&"ask Steam".into()) && screen.pc.world().open.contains(&"Discord".into()));
+}
+
+#[test]
+fn the_question_is_also_asked_in_the_settings() {
+    let mut screen = Screen::new(1.0);
+    screen.pc.change(|w| w.open = vec!["Steam".into()]);
+    screen.settings(Screen::scene("night"));
+    screen.press("Switch to Night");
+    screen.settle();
+    assert!(screen.has("Close Steam?") && screen.log().is_empty());
+    screen.press("Close");
+    screen.settle();
+    assert!(screen.has("On now") && screen.log()[0] == "ask Steam");
+}
+
+#[test]
+fn a_scene_that_comes_by_itself_closes_nothing_and_asks_afterwards() {
+    let mut screen = Screen::new(1.0);
+    // Even if it needn't ask when a card is pressed.
+    screen.app.kept.ask = false;
+    screen.app.kept.scenes[2].at = Some(scene::At { minute: 0, days: 1 });
+    screen.pc.change(|w| w.open = vec!["Steam".into()]);
+    screen.app.came("night");
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("night"));
+    assert!(screen.pc.world().open.contains(&"Steam".into()) && !screen.log().contains(&"ask Steam".into()));
+    assert_eq!(screen.log().last().unwrap(), "message Night is on: Steam is still open");
+    screen.open(false);
+    assert!(screen.has("Steam is still open") && screen.has("Leave open"));
+    screen.press("Close");
+    screen.settle();
+    assert!(!screen.pc.world().open.contains(&"Steam".into()));
+}
+
+#[test]
+fn the_message_is_only_there_if_it_was_asked_for() {
+    for tell in [false, true] {
+        let mut screen = Screen::new(1.0);
+        screen.app.kept.tell = tell;
+        screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1 });
+        screen.app.came("play");
+        screen.settle();
+        assert_eq!(screen.log().contains(&"message Play is on: Switched by itself".into()), tell);
+        let many = screen.log().len();
+        screen.app.came("play");
+        screen.settle();
+        assert_eq!(screen.log().len(), many, "it's on already");
+    }
+}
+
+#[test]
+fn an_app_that_a_scene_has_just_opened_does_not_bring_another_one() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.scenes[1].starts = Some(scene::App::new("Steam", "steam.exe"));
+    screen.open(false);
+    screen.press("Play");
+    screen.settle();
+    screen.app.came("work");
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("play"));
+}
+
+#[test]
+fn the_watcher_runs_and_the_time_brings_the_scene() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.scenes[0].at = Some(scene::At { minute: 12 * 60 + 1, days: 0x7F });
+    screen.app.keep();
+    std::thread::sleep(Duration::from_millis(60));
+    screen.pc.change(|w| w.clock.minute += 1);
+    // Any change makes it look right away.
+    screen.app.keep();
+    std::thread::sleep(Duration::from_millis(60));
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("play"));
+}
+
+#[test]
+fn a_shortcut_is_chosen_checked_and_works() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("play"));
+    screen.press("Advanced options");
+    let both = egui::Modifiers { ctrl: true, alt: true, ..Default::default() };
+    let kept = |screen: &Screen| Kept::load(&screen.folder).scene("play").unwrap().keys;
+    screen.press("Shortcut");
+    assert!(screen.has("Press the keys"));
+    screen.chord(Key::P, egui::Modifiers { ctrl: true, ..Default::default() });
+    assert!(screen.has("Hold two of Ctrl, Alt and Shift"));
+    screen.chord(Key::T, both);
+    assert!(screen.has("Ctrl Alt T is taken") && screen.app.kept.scenes[0].keys.is_none());
+    screen.chord(Key::P, both);
+    assert!(screen.has("Ctrl Alt P"));
+    assert_eq!(kept(&screen), Some(Keys { with: 3, key: b'P' }));
+    // The same ones aren't given to another scene.
+    screen.press("Work");
+    screen.press("Advanced options");
+    screen.press("Shortcut");
+    screen.chord(Key::P, both);
+    assert!(screen.has("Play has Ctrl Alt P"));
+    screen.key(Key::Escape);
+    assert!(!screen.has("Play has Ctrl Alt P") && screen.app.settings.is_some());
+    // Pressed anywhere, it switches.
+    screen.tell.send(Event::Keys(0)).unwrap();
+    screen.frame(Vec::new());
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("play"));
+    screen.press("Play");
+    screen.press("Advanced options");
+    screen.press("Shortcut");
+    screen.key(Key::Backspace);
+    assert_eq!(kept(&screen), None);
+}
+
+#[test]
+fn a_shortcut_that_was_taken_since_says_so() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.scenes[0].keys = Some(Keys { with: 3, key: b'T' });
+    screen.app.listen();
+    screen.settings(Screen::scene("play"));
+    screen.press("Advanced options");
+    assert!(screen.has("Ctrl Alt T, taken"));
+}
+
+#[test]
+fn sound_and_screens_can_be_left_alone() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("play"));
+    let both: Vec<Pos2> = screen.texts.iter().filter(|(t, _)| t == "Leave alone").map(|(_, r)| r.center()).collect();
+    assert_eq!(both.len(), 1);
+    screen.click(both[0]);
+    screen.press("Screens");
+    screen.press("Leave alone");
+    let scene = Kept::load(&screen.folder).scene("play").unwrap().clone();
+    assert_eq!((scene.sound, scene.display), (false, false));
+    screen.press("Sound and apps");
+    screen.press("Headset");
+    assert!(screen.app.kept.scenes[0].sound);
+}
+
+#[test]
+fn the_rarer_options_of_a_scene_are_kept() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("night"));
+    screen.press("Advanced options");
+    screen.press("Microphone");
+    assert!(screen.has("Switched off"));
+    screen.press("Studio Headset");
+    screen.key(Key::Escape);
+    let night = |screen: &Screen| Kept::load(&screen.folder).scene("night").unwrap().clone();
+    assert_eq!(night(&screen).mic.as_deref(), Some("boom"));
+    screen.wait(0.5);
+    screen.scroll_down();
+    screen.press("At a set time");
+    assert_eq!(night(&screen).at, Some(scene::At { minute: 1320, days: 0x7F }));
+    screen.press("22:00");
+    screen.select_all();
+    screen.write("7:15 pm");
+    screen.key(Key::Enter);
+    assert!(screen.has("19:15"));
+    // Without its Monday, and not a time leaves the old one.
+    screen.press("M");
+    assert_eq!(night(&screen).at, Some(scene::At { minute: 1155, days: 0x7E }));
+    screen.press("19:15");
+    screen.select_all();
+    screen.write("soon");
+    screen.key(Key::Enter);
+    assert_eq!(night(&screen).at.unwrap().minute, 1155);
+    screen.scroll_down();
+    screen.press("When an app starts");
+    screen.settle();
+    screen.write("netf");
+    screen.press("Netflix");
+    screen.key(Key::Escape);
+    assert_eq!(night(&screen).starts.unwrap().name, "Netflix");
+}
+
+#[test]
+fn brightness_is_only_offered_if_a_screen_has_it() {
+    let mut screen = Screen::new(1.0);
+    screen.pc.change(|w| w.bright.clear());
+    screen.settings(Screen::scene("night"));
+    screen.press("Screens");
+    assert!(screen.has("Can’t be dimmed"));
+    screen.press("Brightness");
+    assert_eq!(screen.app.kept.scenes[2].bright, None);
+}
+
+#[test]
+fn scenes_and_apps_are_dragged_into_order() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("play"));
+    let names = |screen: &Screen| Kept::load(&screen.folder).scenes.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    screen.drag(pos2(60.0, 70.0), pos2(60.0, 152.0));
+    assert_eq!(names(&screen), ["Work", "Night", "Play"]);
+    let steam = screen.place("Steam") - vec2(0.0, 31.0);
+    screen.drag(steam, steam + vec2(115.0, 0.0));
+    let opens: Vec<_> = Kept::load(&screen.folder).scene("play").unwrap().opens.iter().map(|a| a.name.clone()).collect();
+    assert_eq!(opens, ["Discord", "Spotify", "Steam"]);
+}
+
+#[test]
+fn a_scene_is_duplicated() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("play"));
+    screen.click(COPY);
+    assert!(screen.has("Switch to Play 2"));
+    assert_eq!(Kept::load(&screen.folder).scenes.len(), 4);
+}
+
+#[test]
+fn the_general_options_are_kept_and_do_something() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Section::General);
+    screen.press("Ask before closing apps");
+    screen.press("Sounds");
+    screen.press("Advanced options");
+    for words in ["15 s", "Details on cards", "Message when one switches by itself", "Animations"] {
+        screen.press(words);
+    }
+    motion::settle(false);
+    let kept = Kept::load(&screen.folder);
+    assert_eq!((kept.ask, kept.sounds, kept.patience, kept.details, kept.tell, kept.still), (false, true, 15, false, true, true));
+}
+
+#[test]
+fn scenes_are_saved_loaded_and_reset() {
+    let mut screen = Screen::new(1.0);
+    let file = screen.folder.join("mine.json");
+    screen.pc.change(|w| w.file = Some(file.clone()));
+    screen.app.kept.scenes[0].name = "Games".into();
+    screen.settings(Section::General);
+    screen.press("Advanced options");
+    screen.press("Save scenes to a file");
+    std::thread::sleep(Duration::from_millis(50));
+    screen.settle();
+    assert!(screen.has("Saved"));
+    screen.press("Original scenes");
+    assert!(screen.has("Replace all your scenes?"));
+    screen.press("Keep");
+    assert_eq!(screen.app.kept.scenes[0].name, "Games");
+    screen.press("Original scenes");
+    screen.press("Replace");
+    assert!(screen.has("Original scenes are back") && screen.app.kept == Kept { scenes: Kept::default().scenes, ..screen.app.kept.clone() });
+    screen.press("Undo");
+    assert_eq!(screen.app.kept.scenes[0].name, "Games");
+    screen.app.kept.scenes[0].name = "Other".into();
+    screen.press("Load scenes from a file");
+    std::thread::sleep(Duration::from_millis(50));
+    screen.settle();
+    assert_eq!(Kept::load(&screen.folder).scenes[0].name, "Games");
+    std::fs::write(&file, "not it").unwrap();
+    screen.press("Load scenes from a file");
+    std::thread::sleep(Duration::from_millis(50));
+    screen.settle();
+    assert!(screen.has("That isn’t a Scenes file") && screen.app.kept.scenes[0].name == "Games");
+}
+
+fn played(screen: &Screen) -> Vec<String> {
+    // Those are played on the side.
+    std::thread::sleep(Duration::from_millis(40));
+    screen.log().into_iter().filter(|l| l.starts_with("play")).collect()
+}
+
+#[test]
+fn nothing_is_heard_unless_sounds_are_on() {
+    let mut screen = Screen::new(1.0);
+    assert!(!screen.app.kept.sounds);
+    screen.pc.change(|w| w.open = vec!["Steam".into()]);
+    screen.open(false);
+    screen.press("Night");
+    screen.settle();
+    screen.press("Close");
+    screen.settle();
+    screen.press("Go back");
+    screen.settle();
+    screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1 });
+    screen.app.came("play");
+    screen.settle();
+    assert_eq!(played(&screen), Vec::<String>::new());
+    assert_eq!(screen.app.now.active.as_deref(), Some("play"));
+}
+
+#[test]
+fn every_moment_has_its_sound() {
+    let mut screen = Screen::new(1.0);
+    (screen.app.kept.sounds, screen.app.kept.loud) = (true, 30);
+    let heard = |screen: &mut Screen, what: &[&str]| {
+        let all = played(screen);
+        assert_eq!(all, what.iter().map(|w| format!("play {w} 30")).collect::<Vec<_>>());
+        screen.pc.change(|w| w.log.clear());
+    };
+    screen.open(false);
+    heard(&mut screen, &["Open"]);
+    screen.press("Play");
+    screen.settle();
+    heard(&mut screen, &["Switch", "Done"]);
+    screen.press("Night");
+    screen.settle();
+    heard(&mut screen, &["Look"]);
+    screen.press("Leave open");
+    screen.settle();
+    heard(&mut screen, &["Switch", "Done"]);
+    screen.press("Go back to Play");
+    screen.settle();
+    heard(&mut screen, &["Back"]);
+    // Something that didn't work is said, not celebrated.
+    screen.pc.change(|w| w.outputs[2].off = true);
+    screen.app.kept.ask = false;
+    screen.press("Work");
+    screen.settle();
+    heard(&mut screen, &["Switch", "Look"]);
+    // By itself it's the same, and turned right down there's nothing.
+    screen.app.kept.loud = 0;
+    screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1 });
+    screen.app.came("play");
+    screen.settle();
+    heard(&mut screen, &[]);
+}
+
+#[test]
+fn the_sounds_have_a_volume_and_can_be_heard() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Section::General);
+    let row = screen.place("Sounds");
+    let play = pos2(860.0 - 24.0 - 322.0, row.y);
+    let bar = pos2(860.0 - 24.0 - 200.0, row.y);
+    assert!(!screen.has("50"));
+    screen.press("Sounds");
+    assert!(screen.has("50"));
+    assert_eq!(played(&screen), ["play Done 50"]);
+    screen.click(play);
+    assert_eq!(played(&screen).last().unwrap(), "play All 50");
+    screen.click(bar + vec2(50.0, 0.0));
+    let kept = Kept::load(&screen.folder);
+    assert!(kept.sounds && (74..82).contains(&kept.loud), "{}", kept.loud);
+    assert_eq!(played(&screen).last().unwrap(), &format!("play Done {}", kept.loud));
+    screen.press("Sounds");
+    assert!(!Kept::load(&screen.folder).sounds && !screen.has(&kept.loud.to_string()));
+}
+
+/// Leaves everything alone until it has come to rest. Gives back how many frames that took.
+pub fn rests(screen: &mut Screen, what: &str) -> usize {
+    for frames in 0..180 {
+        if screen.delay == Duration::MAX {
+            // It's really there: the next one is the same, and asks for nothing either.
+            let was = screen.paper.count();
+            screen.frame(Vec::new());
+            assert_eq!((screen.delay, screen.paper.count()), (Duration::MAX, was), "{what}");
+            return frames;
+        }
+        screen.frame(Vec::new());
+    }
+    panic!("{what} never rests");
+}
+
+#[test]
+fn everything_that_moves_comes_to_rest() {
+    let away = pos2(2.0, 2.0);
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    rests(&mut screen, "opened");
+    // Pointed at, the picture lives. Left alone it's the still one again.
+    screen.point(screen.place("Play"));
+    screen.wait(2.0);
+    assert!(screen.delay < Duration::from_millis(20) && screen.app.lives.len() == 1);
+    screen.frame(vec![E::PointerMoved(away)]);
+    let long = rests(&mut screen, "pointed away");
+    assert!(long <= 36 && screen.app.lives.is_empty(), "{long}");
+    screen.press("Play");
+    screen.settle();
+    screen.frame(vec![E::PointerMoved(away)]);
+    // The popup goes by itself after a while, and that's the only thing it waits for.
+    screen.app.linger = None;
+    rests(&mut screen, "switched");
+    screen.app.open_settings(Section::Scene("play".into()));
+    screen.settle();
+    screen.frame(vec![E::PointerMoved(away)]);
+    rests(&mut screen, "settings");
+    let quiet = |screen: &mut Screen, what: &str| {
+        screen.frame(vec![E::PointerMoved(pos2(200.0, 575.0))]);
+        screen.app.toast = None;
+        rests(screen, what);
+    };
+    for words in ["Advanced options", "At a set time", "Screens", "Brightness", "Advanced options", "Dim by itself", "Main only", "Save how they are now", "Sound and apps", "Work", "Speakers", "New scene"] {
+        screen.press(words);
+        if words == "New scene" {
+            screen.key(Key::Escape);
+        }
+        quiet(&mut screen, words);
+    }
+    screen.press("Play");
+    screen.click(COPY);
+    quiet(&mut screen, "duplicated");
+    screen.click(BIN);
+    screen.press("Remove");
+    quiet(&mut screen, "removed");
+    screen.press("General");
+    screen.press("Advanced options");
+    screen.press("Sounds");
+    quiet(&mut screen, "general");
+}
+
+#[test]
+fn it_fades_before_it_goes() {
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    screen.frame(vec![E::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+    assert!(screen.app.leaving.is_some() && !screen.app.open);
+    let play = screen.place("Play");
+    screen.wait(0.05);
+    assert!(screen.has("Play"), "still on its way out");
+    // It can't be pressed any more.
+    screen.button(play, true);
+    screen.button(play, false);
+    assert!(screen.app.run.is_none());
+    screen.wait(0.2);
+    assert!(screen.app.leaving.is_none() && screen.app.unseen && !screen.has("Play"));
+    rests(&mut screen, "gone");
+    // Opened again halfway, it's simply there.
+    screen.open(false);
+    screen.tell.send(Event::Closed).unwrap();
+    screen.wait(0.05);
+    assert!(screen.app.leaving.is_some());
+    screen.open(false);
+    screen.wait(0.5);
+    assert!(screen.app.open && screen.has("Play"));
+}
+
+#[test]
+fn without_animations_nothing_moves() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.still = true;
+    screen.tell.send(Event::Opened { menu: false }).unwrap();
+    screen.frame(Vec::new());
+    screen.tell.send(Event::Shown).unwrap();
+    screen.frame(Vec::new());
+    screen.frame(Vec::new());
+    assert!(screen.has("Play"));
+    screen.frame(vec![E::PointerMoved(screen.place("Work"))]);
+    screen.frame(Vec::new());
+    assert!(screen.app.lives.is_empty());
+    rests(&mut screen, "pointed at");
+    screen.tell.send(Event::Closed).unwrap();
+    screen.frame(Vec::new());
+    assert!(screen.app.leaving.is_none() && !screen.app.open, "gone at once");
+    motion::settle(false);
+}
+
+#[test]
+fn the_demo_goes_by_its_own_name() {
+    let read = |words: &str| Start::read(words.split_whitespace().map(str::to_owned));
+    assert_eq!(read("").name(), "Scenes");
+    assert_eq!(read("--demo").name(), "Scenes demo");
+    assert_eq!(read("--demo --quit"), Start { demo: true, quit: true, ..Default::default() });
+    assert_eq!(read("--demo --quit").name(), "Scenes demo", "so the real one isn't the one that's stopped");
+    assert_eq!(read("--demo --sounds"), Start { demo: true, sounds: true, ..Default::default() });
+    assert_eq!(read("--sounds"), Start { sounds: true, ..Default::default() }, "which does nothing without --demo");
+    assert_ne!(demo_folder(), platform::data_folder());
+    assert!(!demo_folder().starts_with(platform::data_folder()) && demo_folder().starts_with(std::env::temp_dir()));
+}
+
+/// The real saved scenes, and whether it starts with Windows. It only reads.
+fn real_things() -> (Vec<Option<Vec<u8>>>, bool) {
+    let folder = PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("Scenes");
+    ([Kept::file(&folder), Now::file(&folder)].map(|file| std::fs::read(file).ok()).to_vec(), platform::starts_with_windows())
+}
+
+#[test]
+fn a_made_up_pc_changes_nothing_real() {
+    let mut pc = scenes::windows_system::Pc::new();
+    let real = |pc: &mut scenes::windows_system::Pc| (real_things(), pc.sound(), pc.outputs(), pc.mic());
+    let was = real(&mut pc);
+    let mut screen = Screen::new(1.0);
+    let scene = &mut screen.app.kept.scenes[2];
+    (scene.mic, scene.bright, scene.keys) = (Some("boom".into()), Some(20), Some(Keys { with: 3, key: b'N' }));
+    screen.app.kept.ask = false;
+    screen.app.keep();
+    screen.open(false);
+    for words in ["Play", "Night", "Go back to Play"] {
+        screen.press(words);
+        screen.settle();
+    }
+    screen.settings(Section::General);
+    screen.press("Start with Windows");
+    assert!(screen.app.along && !screen.log().is_empty());
+    assert_eq!(real(&mut pc), was);
+}
+
+#[test]
+fn escape_only_stops_the_typing() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("play"));
+    screen.press("New scene");
+    screen.write("Film");
+    screen.key(Key::Escape);
+    assert!(screen.app.settings.is_some() && screen.app.kept.scenes[3].name == "Scene 4");
+    screen.press("Advanced options");
+    screen.press("At a set time");
+    screen.scroll_down();
+    screen.press("22:00");
+    screen.select_all();
+    screen.write("7:15");
+    screen.key(Key::Escape);
+    assert!(screen.app.settings.is_some() && screen.has("22:00"));
+    assert_eq!(screen.app.kept.scenes[3].at.unwrap().minute, 1320);
+}
+
+#[test]
+fn apps_are_in_place_when_a_page_comes_in() {
+    let mut screen = Screen::new(1.0);
+    // Third on one page, first on the next.
+    screen.settings(Screen::scene("play"));
+    screen.quick(screen.place("Night"));
+    screen.frame(Vec::new());
+    let early = screen.place("Spotify").x;
+    screen.settle();
+    assert!((screen.place("Spotify").x - early).abs() < 1.0, "it doesn't slide over");
+}
+
+#[test]
+fn going_back_from_a_list_leaves_the_page_where_it_was() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("night"));
+    screen.press("Advanced options");
+    screen.settle();
+    for words in ["Microphone", "When an app starts"] {
+        let at = screen.place(words);
+        screen.press(words);
+        screen.settle();
+        assert!(!screen.has("Shortcut"));
+        screen.key(Key::Escape);
+        screen.settle();
+        assert_eq!(screen.place(words), at);
+    }
+    // Another page starts at its top.
+    screen.press("Play");
+    screen.settle();
+    assert!(screen.has("Sound") && screen.place("Sound").y < 260.0);
+}
+
+#[test]
+fn a_popup_without_the_focus_goes_when_someone_clicks_beside_it() {
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    // Not while there's a switch to watch.
+    screen.hold("play", Step::Sound);
+    screen.tell(Event::Beside);
+    screen.wait(0.5);
+    assert!(screen.app.open);
+    screen.app.run = None;
+    screen.tell(Event::Beside);
+    screen.wait(0.5);
+    assert!(!screen.app.open);
+    // The settings are an ordinary window, and stay.
+    screen.settings(Section::General);
+    screen.tell(Event::Beside);
+    screen.wait(0.5);
+    assert!(screen.app.settings.is_some());
+}
