@@ -1,7 +1,7 @@
 //! The part of a scene's page about screens, and dimming, in the app itself.
 
 use super::pictures::windows;
-use super::tests::{Screen, rests};
+use super::tests::{Screen, rests, soon};
 use super::*;
 
 fn page(id: &str) -> Screen {
@@ -19,18 +19,6 @@ fn kept(screen: &Screen, id: &str) -> Scene {
 
 fn bright(screen: &Screen) -> Vec<u8> {
     screen.pc.world().bright.iter().map(|(_, b)| *b).collect()
-}
-
-/// Until this is so, as it happens on another thread.
-fn soon(screen: &mut Screen, what: &str, so: impl Fn(&Screen) -> bool) {
-    for _ in 0..400 {
-        screen.frame(Vec::new());
-        if so(screen) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("{what} never happened");
 }
 
 /// The middle of a slider that has this number behind it.

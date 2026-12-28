@@ -574,7 +574,7 @@ fn the_watcher_runs_and_the_time_brings_the_scene() {
     screen.pc.change(|w| w.clock.minute += 1);
     // Any change makes it look right away.
     screen.app.keep();
-    std::thread::sleep(Duration::from_millis(60));
+    soon(&mut screen, "the scene", |s| s.app.now.active.as_deref() == Some("play"));
     screen.settle();
     assert_eq!(screen.app.now.active.as_deref(), Some("play"));
 }
@@ -735,7 +735,7 @@ fn scenes_are_saved_loaded_and_reset() {
     screen.settings(Section::General);
     screen.press("Advanced options");
     screen.press("Save scenes to a file");
-    std::thread::sleep(Duration::from_millis(50));
+    soon(&mut screen, "saving", |s| s.has("Saved"));
     screen.settle();
     assert!(screen.has("Saved"));
     screen.press("Original scenes");
@@ -749,14 +749,26 @@ fn scenes_are_saved_loaded_and_reset() {
     assert_eq!(screen.app.kept.scenes[0].name, "Games");
     screen.app.kept.scenes[0].name = "Other".into();
     screen.press("Load scenes from a file");
-    std::thread::sleep(Duration::from_millis(50));
+    soon(&mut screen, "loading", |s| s.app.kept.scenes[0].name == "Games");
     screen.settle();
     assert_eq!(Kept::load(&screen.folder).scenes[0].name, "Games");
     std::fs::write(&file, "not it").unwrap();
     screen.press("Load scenes from a file");
-    std::thread::sleep(Duration::from_millis(50));
+    soon(&mut screen, "saying no", |s| s.has("That isn’t a Scenes file"));
     screen.settle();
     assert!(screen.has("That isn’t a Scenes file") && screen.app.kept.scenes[0].name == "Games");
+}
+
+/// Until this is so, as it happens on another thread. Saving can take a second there, as it waits for a file that a virus scanner has open.
+pub fn soon(screen: &mut Screen, what: &str, so: impl Fn(&Screen) -> bool) {
+    for _ in 0..1000 {
+        screen.frame(Vec::new());
+        if so(screen) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("{what} never happened");
 }
 
 fn played(screen: &Screen) -> Vec<String> {

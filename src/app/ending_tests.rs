@@ -1,6 +1,6 @@
 //! Scenes with an end: from the time they come until everything is as it was.
 
-use super::tests::Screen;
+use super::tests::{Screen, soon};
 use super::*;
 use scenes::scene::{At, Clock};
 
@@ -361,8 +361,7 @@ fn a_slow_fade_goes_back_and_a_clock_that_dims_goes_on() {
     time(&screen, 1, 8, 0);
     look(&mut screen);
     screen.app.tend();
-    std::thread::sleep(Duration::from_millis(80));
-    assert_eq!(all(&screen), was);
+    soon(&mut screen, "the day", |s| all(s) == was);
 }
 
 #[test]
