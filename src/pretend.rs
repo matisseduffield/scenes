@@ -48,6 +48,8 @@ pub struct World {
     pub bright: Vec<(String, u8)>,
     /// So many times a screen doesn't listen yet.
     pub deaf: usize,
+    /// So many times the second screen doesn't say how bright it is, as it has only just come on.
+    pub waking: usize,
     /// Those that are on and don't let their brightness be read, and those that aren't there at all.
     pub locked: Vec<String>,
     pub away: Vec<String>,
@@ -107,6 +109,7 @@ impl Default for World {
             mic: Sound { main: "yeti".into(), calls: "yeti".into() },
             bright: vec![("one".into(), 80), ("two".into(), 70)],
             deaf: 0,
+            waking: 0,
             locked: Vec::new(),
             away: Vec::new(),
             reads: 0,
@@ -187,9 +190,9 @@ impl Pretend {
 impl Glow for Pretend {
     fn monitors(&mut self) -> Vec<Monitor> {
         let world = self.world();
-        self.change(|w| w.reads += 1);
+        self.change(|w| (w.reads, w.waking) = (w.reads + 1, w.waking.saturating_sub(1)));
         let name = |id: &str| if id == "one" { "Studio Display" } else { "Side Display" }.to_owned();
-        let answer = |id: &String, now: u8| if world.locked.contains(id) { Answer::Silent } else { Answer::Ready(now) };
+        let answer = |id: &String, now: u8| if world.locked.contains(id) || world.waking > 0 && id == "two" { Answer::Silent } else { Answer::Ready(now) };
         world.bright.iter().filter(|(id, _)| !world.away.contains(id)).map(|(id, now)| Monitor { id: id.clone(), name: name(id), answer: answer(id, *now) }).collect()
     }
 

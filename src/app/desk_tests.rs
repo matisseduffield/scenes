@@ -448,3 +448,17 @@ fn everything_new_comes_to_rest_and_can_be_still() {
     screen.frame(vec![egui::Event::PointerMoved(pos2(2.0, 2.0))]);
     rests(&mut screen, "after copying and undoing");
 }
+
+#[test]
+fn a_dimming_time_that_is_being_typed_counts_when_another_scene_is_opened() {
+    let mut screen = page("night");
+    screen.press("Advanced options");
+    screen.press("Dim by itself");
+    screen.settle();
+    screen.press("21:00");
+    screen.select_all();
+    screen.write("10 pm");
+    screen.press("Work");
+    screen.settle();
+    assert_eq!(kept(&screen, "night").dusk.unwrap().from, 1320);
+}

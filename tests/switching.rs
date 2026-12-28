@@ -440,3 +440,97 @@ fn a_file_of_scenes_is_all_right_or_not_taken() {
     let loud = text.replace("\"volume\": 80", "\"volume\": 250");
     assert_eq!(Kept::import(loud.as_bytes()).unwrap()[0].volume, 100);
 }
+
+/// Holds a file so that nobody else may even read it, as a virus scanner does, and lets go after a moment.
+fn busy(file: PathBuf) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        drop(held);
+    })
+}
+
+#[test]
+fn a_file_that_is_busy_for_a_moment_is_not_taken_for_none() {
+    let folder = folder("busy");
+    let kept = Kept { patience: 15, ..Default::default() };
+    let now = Now { active: Some("play".into()), back: None };
+    kept.save(&folder).unwrap();
+    now.save(&folder).unwrap();
+    let held = busy(Kept::file(&folder));
+    assert_eq!(Kept::load(&folder), kept);
+    held.join().unwrap();
+    let held = busy(Now::file(&folder));
+    assert_eq!(Now::load(&folder), now);
+    held.join().unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn of_two_times_that_have_come_the_later_one_counts() {
+    let mut pc = Pretend::default();
+    let at = |id: &str, minute| Scene { at: Some(At { minute, days: 0x7F }), ..Scene::new(id, id, Look::Dawn) };
+    // Asleep from ten to four past, in either order.
+    for scenes in [[at("ten", 1320), at("later", 1323)], [at("later", 1323), at("ten", 1320)]] {
+        let mut watcher = Watcher::default();
+        pc.change(|w| w.clock.minute = 1310);
+        assert_eq!(watcher.look(&mut pc, &scenes), None);
+        pc.change(|w| w.clock.minute = 1324);
+        assert_eq!(watcher.look(&mut pc, &scenes).as_deref(), Some("later"));
+    }
+}
+
+#[test]
+fn a_time_does_not_come_twice_when_the_clock_goes_back() {
+    let mut pc = Pretend::default();
+    let scenes = [Scene { at: Some(At { minute: 150, days: 0x7F }), ..Scene::new("film", "Film", Look::Dawn) }];
+    let mut watcher = Watcher::default();
+    let mut came = |day: i64, minute: u16| {
+        pc.change(|w| w.clock = Clock { day: 20_000 + day, minute });
+        watcher.look(&mut pc, &scenes).is_some()
+    };
+    assert_eq!([came(0, 149), came(0, 150), came(0, 179)], [false, true, false]);
+    // From three back to two, as in autumn.
+    assert_eq!([came(0, 120), came(0, 149), came(0, 150), came(0, 180)], [false; 4]);
+    assert_eq!([came(1, 149), came(1, 150)], [false, true], "and the next night as always");
+    // A clock that was wrong by days is another matter.
+    assert_eq!([came(-3, 149), came(-3, 150)], [false, true]);
+}
+
+#[test]
+fn after_a_switch_that_was_cut_short_the_way_back_leads_to_before_it() {
+    let folder = folder("half");
+    let mut pc = Pretend::default();
+    let (kept, was) = (Kept::default(), pc.world());
+    // The program ends in the middle: there's sound, but still both screens.
+    let (_, before, _) = go(&mut pc, &kept, "night");
+    pc.change(|w| w.on = 2);
+    let now = Now { active: Some("work".into()), back: None };
+    switch::begun(&now, &switch::after(&now, "night", &before)).save(&folder).unwrap();
+    let cut = Now::load(&folder);
+    assert_eq!((cut.active.as_deref(), cut.back.as_ref().unwrap().before.sound.as_ref()), (Some("work"), Some(&was.sound)));
+    // Whichever scene is chosen now, what's half done isn't what to go back to.
+    let (_, before, _) = go(&mut pc, &kept, "play");
+    let on = switch::after(&cut, "play", &before);
+    let back = on.back.clone().unwrap();
+    assert_eq!((back.scene.as_deref(), back.before.half), (Some("work"), false));
+    switch::back(&mut pc, &back.before, &mut |_| {});
+    assert_eq!((pc.world().sound, pc.world().volumes, pc.world().on), (was.sound, was.volumes, was.on));
+    // From then on it's as always.
+    assert_eq!(switch::after(&on, "night", &before).back.unwrap().scene.as_deref(), Some("play"));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_screen_that_has_just_come_on_gets_its_brightness_once_it_answers() {
+    let mut kept = Kept::default();
+    kept.scenes[0].bright = Some(35);
+    let mut pc = Pretend::new(World { on: 1, waking: 2, ..Default::default() });
+    assert_eq!(go(&mut pc, &kept, "play").0.skipped, Vec::<String>::new());
+    assert_eq!(pc.world().bright, [("one".to_owned(), 35), ("two".to_owned(), 35)]);
+    // One that never answers isn't waited for each time.
+    let mut pc = Pretend::new(World { locked: vec!["two".into()], ..Default::default() });
+    go(&mut pc, &kept, "play");
+    assert_eq!(pc.world().waited, Duration::ZERO);
+}

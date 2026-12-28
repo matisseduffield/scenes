@@ -5,6 +5,7 @@ use scenes::{
     pretend::{Coming, Pretend, World},
     scene::{App, Kept, Screens},
     switch::{self, Before, Outcome, Step},
+    system::System,
 };
 use std::{cell::Cell, time::Duration};
 
@@ -330,4 +331,43 @@ fn a_file_with_impossible_places_loses_only_those() {
     assert_ne!(bad, text);
     assert_eq!(Kept::import(bad.as_bytes()).unwrap()[1].places.len(), 1);
     assert_eq!(pc.desks().len(), 2);
+}
+
+#[test]
+fn an_app_that_opens_fewer_windows_than_were_saved_did_open_one() {
+    let mut pc = pc();
+    let mut kept = scene(&mut pc, 0);
+    let steam = slow_steam(&pc);
+    let second = Place { left: 0.3, ..steam.clone() };
+    kept.scenes[0].places.extend([steam, second]);
+    let (out, ..) = go(&mut pc, &kept, "play");
+    assert_eq!(switch::late(&mut pc, &kept.scenes[0], &out.late, &|| true), Vec::<String>::new());
+}
+
+#[test]
+fn a_picture_that_shows_already_is_not_taken_for_the_window() {
+    let mut pc = pc();
+    let mut kept = scene(&mut pc, 0);
+    let steam = slow_steam(&pc);
+    kept.scenes[0].places.push(steam);
+    let (out, ..) = go(&mut pc, &kept, "play");
+    // The other apps took a while to open, so by the first look the picture is there.
+    pc.wait(Duration::from_millis(1500));
+    assert!(pc.world().windows.iter().any(|w| w.window == 10));
+    assert_eq!(switch::late(&mut pc, &kept.scenes[0], &out.late, &|| true), Vec::<String>::new());
+    assert_eq!(area(&pc, 11), Area::new(2752, 288, 1152, 756));
+}
+
+#[test]
+fn a_minimised_window_comes_back_maximised_only_if_it_was_saved_so() {
+    for big in [false, true] {
+        let mut pc = pc();
+        pc.change(|w| w.windows[0].big = big);
+        let (places, _) = places::save(&mut pc, &apps());
+        // Where it goes when it isn't maximised is still the same.
+        pc.change(|w| (w.windows[0].big, w.windows[0].small) = (!big, true));
+        assert_eq!(put(&mut pc, &places), Vec::<String>::new());
+        let now = pc.world().windows[0].clone();
+        assert_eq!((now.big, now.small), (big, true));
+    }
 }

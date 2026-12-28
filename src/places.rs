@@ -234,7 +234,7 @@ pub fn put(system: &mut dyn System, places: &[Place], fresh: &[App], apps: &[App
         let (desks, windows) = (system.desks(), system.windows());
         let Some(main) = desks.iter().find(|d| d.main).or(desks.first()) else { return notes };
         for open in &windows {
-            let one = seen.entry(open.window).or_insert_with(|| Seen { new: !first, ..Default::default() });
+            let one = seen.entry(open.window).or_insert_with(|| Seen { new: !first || fresh.iter().any(|app| app.exe == open.exe), ..Default::default() });
             one.still = if one.at == open.area { one.still + 1 } else { 0 };
             one.at = open.area;
         }
@@ -282,7 +282,12 @@ pub fn put(system: &mut dyn System, places: &[Place], fresh: &[App], apps: &[App
             let own = (!open.sizes || one.tries >= 2).then(|| (open.area.wide(), open.area.high()));
             let to = place.on(desk, own);
             let there = open.desk.as_ref() == Some(&desk.id);
-            let right = if place.big && !open.small { open.big && there } else { (!open.big || open.small) && open.area.near(to) };
+            let right = match (open.small, place.big) {
+                (false, true) => open.big && there,
+                (false, false) => !open.big && open.area.near(to),
+                // It's told once how it comes back. Whether it listened isn't always said.
+                (true, big) => open.area.near(to) && (open.big == big || one.tries > 0),
+            };
             if right {
                 one.right += 1;
                 // A new one may still go where it was the last time by itself, or be a picture that only shows while the app starts.
@@ -309,7 +314,10 @@ pub fn put(system: &mut dyn System, places: &[Place], fresh: &[App], apps: &[App
     }
     for (at, place) in places.iter().enumerate().filter(|(at, _)| !done[*at]) {
         let name = app_name(&place.exe, apps);
+        // It may open fewer windows than it had.
+        let another = || places.iter().zip(&given).any(|(other, window)| other.exe == place.exe && window.is_some());
         match given[at] {
+            None if another() => {}
             None => once(&mut notes, format!("{name} opened no window to put back")),
             Some(window) if seen.get(&window).is_none_or(|one| one.right == 0) => once(&mut notes, format!("{name} didn’t take its place")),
             Some(_) => {}

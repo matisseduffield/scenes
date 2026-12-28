@@ -599,3 +599,83 @@ fn the_clock_has_seconds() {
     at(&pc, 0, 1, 2, 3);
     assert_eq!(pc.moment(), Moment { day: pc.world().clock.day, second: 3723 });
 }
+
+#[test]
+fn the_day_comes_back_after_more_than_a_week_switched_off() {
+    let folder = folder("holiday");
+    let mut pc = Pretend::default();
+    let timers = kept().timers();
+    at(&pc, 0, 23, 0, 0);
+    Night::load(&folder).step(&mut pc, &timers).unwrap();
+    assert_eq!(bright(&pc), [30, 20]);
+    // One is gone for good, and isn't waited for.
+    pc.change(|w| w.away = vec!["two".into()]);
+    at(&pc, 10, 12, 0, 0);
+    let mut night = Night::load(&folder);
+    night.step(&mut pc, &timers).unwrap();
+    assert_eq!((bright(&pc), night.owes()), ([80, 20], false));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_night_is_known_even_if_its_file_is_busy_for_a_moment() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = folder("busy");
+    let mut pc = Pretend::default();
+    at(&pc, 0, 23, 0, 0);
+    Night::load(&folder).step(&mut pc, &kept().timers()).unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(folder.join("night.json")).unwrap();
+    let held = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        drop(held);
+    });
+    assert!(Night::load(&folder).owes());
+    held.join().unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_monitor_that_sleeps_through_a_switch_still_gets_its_brightness() {
+    let (mut pc, mut night, mut kept) = (Pretend::default(), Night::default(), kept());
+    kept.scenes[0].bright = Some(90);
+    let timers = kept.timers();
+    at(&pc, 0, 23, 0, 0);
+    night.step(&mut pc, &timers).unwrap();
+    pc.change(|w| w.locked = vec!["two".into()]);
+    let (_, before) = go(&mut night, &mut pc, &kept, "play", false);
+    assert_eq!(bright(&pc), [90, 20]);
+    let (later, there) = (night.clone(), Pretend::new(pc.world()));
+    // Awake again, it has in the morning what the scene wanted, as the other one does.
+    pc.change(|w| w.locked.clear());
+    at(&pc, 1, 9, 0, 0);
+    night.step(&mut pc, &timers).unwrap();
+    assert_eq!((bright(&pc), night.owes()), ([90, 90], false));
+    // Or, if that was undone, what it had by day. Whether it still slept then or not.
+    for awake in [false, true] {
+        let (mut later, mut there) = (later.clone(), Pretend::new(there.world()));
+        there.change(|w| w.locked.retain(|_| !awake));
+        later.back(&mut there, None, &before, &kept, &mut |_| {});
+        there.change(|w| w.locked.clear());
+        for hour in [9, 10] {
+            at(&there, 1, hour, 0, 0);
+            later.step(&mut there, &timers).unwrap();
+        }
+        assert_eq!((bright(&there), later.owes()), ([80, 70], false), "{awake}");
+    }
+}
+
+#[test]
+fn a_scene_chosen_in_its_own_time_does_not_wait_for_a_slow_one() {
+    let (mut pc, mut night, mut kept) = (Pretend::default(), Night::default(), kept());
+    (kept.scenes[1].bright, kept.scenes[1].fade) = (Some(60), 60);
+    at(&pc, 0, 20, 50, 0);
+    go(&mut night, &mut pc, &kept, "work", true);
+    at(&pc, 0, 21, 10, 0);
+    night.step(&mut pc, &kept.timers()).unwrap();
+    assert!(bright(&pc)[0] > 60, "still on its way");
+    go(&mut night, &mut pc, &kept, "night", false);
+    assert_eq!(bright(&pc), [30, 20]);
+    at(&pc, 1, 9, 0, 0);
+    night.step(&mut pc, &kept.timers()).unwrap();
+    assert_eq!((bright(&pc), night.owes()), ([60, 60], false), "what it was on its way to");
+}

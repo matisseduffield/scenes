@@ -1061,3 +1061,104 @@ fn a_popup_without_the_focus_goes_when_someone_clicks_beside_it() {
     screen.wait(0.5);
     assert!(screen.app.settings.is_some());
 }
+
+#[test]
+fn a_time_that_is_being_typed_is_for_its_own_scene() {
+    for to in ["Work", "General"] {
+        let mut screen = Screen::new(1.0);
+        for (at, minute) in [(1, 1260), (2, 1320)] {
+            screen.app.kept.scenes[at].at = Some(scene::At { minute, days: 0x7F });
+        }
+        screen.settings(Screen::scene("night"));
+        screen.press("Advanced options");
+        screen.scroll_down();
+        screen.press("22:00");
+        screen.select_all();
+        screen.write("7:15");
+        screen.press(to);
+        screen.press("Work");
+        screen.press("Advanced options");
+        screen.settle();
+        let minute = |id: &str| Kept::load(&screen.folder).scene(id).unwrap().at.unwrap().minute;
+        assert_eq!((minute("work"), minute("night")), (1260, 435), "{to}");
+    }
+}
+
+#[test]
+fn undoing_a_removal_also_returns_where_going_back_leads() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.ask = false;
+    screen.open(false);
+    for words in ["Play", "Night"] {
+        screen.press(words);
+        screen.settle();
+    }
+    let was = screen.app.now.clone();
+    screen.app.open_settings(Screen::scene("play"));
+    screen.settle();
+    screen.click(BIN);
+    screen.press("Remove");
+    assert_eq!(screen.app.now.back.as_ref().unwrap().scene, None);
+    screen.press("Undo");
+    assert_eq!((&screen.app.now, &Now::load(&screen.folder)), (&was, &was));
+}
+
+#[test]
+fn a_scene_whose_time_comes_during_a_switch_comes_after_it() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.scenes[2].at = Some(scene::At { minute: 0, days: 1 });
+    screen.app.kept.scenes[1].starts = Some(scene::App::new("Steam", "steam.exe"));
+    screen.open(false);
+    screen.app.switch_to("play");
+    // Steam is only there because of Play.
+    screen.app.came("work");
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("play"));
+    screen.app.switch_to("work");
+    screen.app.came("night");
+    screen.settle();
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("night"));
+}
+
+#[test]
+fn a_slider_moved_while_an_app_is_asked_again_can_still_be_undone() {
+    let mut screen = Screen::new(1.0);
+    let before = |bright: u8| switch::Before { bright: vec![("one".into(), bright)], ..Default::default() };
+    screen.app.now = Now { active: Some("play".into()), back: Some(Back { scene: None, before: Default::default() }) };
+    screen.app.kept.patience = 1;
+    screen.pc.change(|w| (w.open, w.stubborn, w.pace) = (vec!["Discord".into()], vec!["Discord".into()], Duration::from_millis(1)));
+    screen.app.start(Job::Close(vec![scene::App::new("Discord", "discord.exe")]));
+    screen.app.finder.0.send(Found::Was(Some("play".into()), before(80))).unwrap();
+    screen.frame(Vec::new());
+    assert!(screen.app.run.is_some());
+    screen.settle();
+    assert!(screen.app.run.is_none());
+    assert_eq!(screen.app.now.back.as_ref().unwrap().before, before(80));
+    assert_eq!(Now::load(&screen.folder), screen.app.now);
+}
+
+#[test]
+fn a_new_scene_has_nothing_of_a_removed_one() {
+    let mut screen = Screen::new(1.0);
+    let id = screen.app.kept.add();
+    screen.app.kept.scenes[2].dusk = Some(scenes::dim::Dusk { except: vec!["play".into(), id.clone()], ..Default::default() });
+    let left = screen.app.kept.scenes[..3].to_vec();
+    screen.app.replace(left, "removed");
+    assert_eq!(screen.app.kept.add(), id, "its name is free again");
+    assert_eq!(screen.app.kept.scenes[2].dusk.as_ref().unwrap().except, ["play"]);
+}
+
+#[test]
+fn as_many_scenes_as_a_file_may_have_can_be_shown() {
+    let mut screen = Screen::new(1.0);
+    while screen.app.kept.scenes.len() < 50 {
+        screen.app.kept.add();
+    }
+    screen.settings(Screen::scene("play"));
+    screen.press("Screens");
+    screen.press("Advanced options");
+    screen.press("Dim by itself");
+    screen.settle();
+    assert!(screen.has("Not during"));
+}

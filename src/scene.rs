@@ -111,7 +111,7 @@ impl Clock {
         (self.day + 3).rem_euclid(7) as u8
     }
 
-    fn whole(self) -> i64 {
+    pub(crate) fn whole(self) -> i64 {
         self.day * 1440 + i64::from(self.minute)
     }
 }
@@ -131,9 +131,14 @@ impl At {
 
     /// Whether the moment has come since it was last looked at.
     pub fn due(self, last: Clock, now: Clock) -> bool {
-        [now.day - 1, now.day].into_iter().any(|day| {
-            let moment = Clock { day, minute: self.minute };
-            self.days & 1 << moment.weekday() != 0 && last.whole() < moment.whole() && moment.whole() <= now.whole() && now.whole() - moment.whole() <= Self::LATE
+        self.came(last, now).is_some()
+    }
+
+    /// When that was.
+    pub(crate) fn came(self, last: Clock, now: Clock) -> Option<i64> {
+        [now.day - 1, now.day].into_iter().map(|day| Clock { day, minute: self.minute }).find_map(|moment| {
+            let come = self.days & 1 << moment.weekday() != 0 && last.whole() < moment.whole() && moment.whole() <= now.whole() && now.whole() - moment.whole() <= Self::LATE;
+            come.then(|| moment.whole())
         })
     }
 
@@ -357,9 +362,9 @@ fn read<T: serde::de::DeserializeOwned>(all: &Value, name: &str) -> Option<T> {
 }
 
 /// The file's contents, or None if there's no such file. One that can't be read is put aside under another name first, as it would
-/// otherwise be written over.
+/// otherwise be written over, and so would one that's only busy for a moment.
 fn open(path: &Path) -> Option<Value> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = disk::patiently(|| std::fs::read(path)).ok()?;
     match serde_json::from_slice(&bytes) {
         Ok(all) => Some(all),
         Err(_) => {

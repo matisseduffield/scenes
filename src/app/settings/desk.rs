@@ -690,6 +690,13 @@ impl App {
         None
     }
 
+    /// One that's still being typed when its page goes.
+    pub(super) fn keep_dusk(&mut self) {
+        let Some((until, text)) = self.settings.as_mut().and_then(|s| s.desk.typing.take()) else { return };
+        forget_typing(&self.ctx, field(until));
+        self.dusk_typed(until, &text);
+    }
+
     fn dusk_typed(&mut self, until: bool, text: &str) {
         let Some(Section::Scene(id)) = self.settings.as_ref().map(|s| s.section.clone()) else { return };
         let Some(minute) = scene::At::read(text) else { return };

@@ -106,8 +106,8 @@ enum News {
     Step(Step),
     /// These would be closed. Nothing has changed yet.
     Asks(Vec<scene::App>),
-    /// With what's on and what the way back is from now on.
-    Done(Result<(Outcome, Now), String>),
+    /// With what's on and what the way back is from now on, if that has changed.
+    Done(Result<(Outcome, Option<Now>), String>),
 }
 
 /// What Windows was asked for the settings.
@@ -222,6 +222,8 @@ pub struct App {
     turn: Arc<AtomicUsize>,
     /// The scene that comes now does so by itself, and may take its time.
     slowly: bool,
+    /// A scene that wanted to come by itself during a switch, until that's done.
+    waiting: Option<String>,
     /// The scene that has begun to dim, until someone has seen it.
     dims: Option<String>,
     /// The scenes behind the keys that are listened for, and those whose keys another program has.
@@ -403,6 +405,7 @@ impl App {
             keeper: None,
             turn: Arc::default(),
             slowly: false,
+            waiting: None,
             dims: None,
             keyed: Vec::new(),
             taken: HashSet::new(),
@@ -472,6 +475,7 @@ impl App {
                         self.quietly_to(&id, if self.kept.ask { Closing::AskAfter } else { Closing::Yes });
                     }
                 }
+                Event::Quit => self.quit(),
                 Event::Middle | Event::Due => {}
             }
         }
@@ -480,6 +484,9 @@ impl App {
             self.gone();
         }
         self.take_news();
+        if self.run.is_none() && let Some(id) = self.waiting.take() {
+            self.came(&id);
+        }
         while let Ok(found) = self.finder.1.try_recv() {
             match found {
                 Found::Outputs(outputs) => self.outputs = outputs,
@@ -610,6 +617,11 @@ impl App {
     }
 
     fn came(&mut self, id: &str) {
+        // It's said only once, so it isn't lost.
+        if self.run.is_some() {
+            self.waiting = Some(id.to_owned());
+            return;
+        }
         let Some(scene) = self.kept.scene(id) else { return };
         // It may have been told off while the word was on its way. And an app that a scene has just opened isn't a reason to leave it.
         let ours = |app: &scene::App| self.ours.as_ref().is_some_and(|(apps, when)| when.elapsed() < Duration::from_secs(60) && apps.iter().any(|one| one.same(app)));
@@ -699,6 +711,9 @@ impl App {
         }
         self.arrive(&scenes);
         let undo = Undo::All(std::mem::replace(&mut self.kept.scenes, scenes), self.now.clone());
+        // A new scene may get the id of one that went, and isn't left out of anything.
+        let ids: Vec<String> = self.kept.scenes.iter().map(|s| s.id.clone()).collect();
+        self.kept.scenes.iter_mut().filter_map(|s| s.dusk.as_mut()).for_each(|dusk| dusk.except.retain(|id| ids.contains(id)));
         if self.now.active.as_ref().is_some_and(|id| self.kept.scene(id).is_none()) {
             self.now.active = None;
             self.still.clear();
@@ -730,6 +745,9 @@ impl App {
                 // A scene that was switched to since then is still the one that's on.
                 if self.now.active.is_none() {
                     self.now = now;
+                    self.keep_now();
+                } else if self.now.active == now.active && let (Some(back), Some(was)) = (&mut self.now.back, now.back) && back.scene.is_none() {
+                    back.scene = was.scene;
                     self.keep_now();
                 }
                 self.arrive(&scenes);
@@ -814,18 +832,17 @@ impl App {
                     let mut next = now.clone();
                     let mut keep = |before: &switch::Before| {
                         next = switch::after(&now, &scene.id, before);
-                        // Written down before anything changes. The scene only counts as on once it's done.
-                        Now { active: now.active.clone(), back: next.back.clone() }.save(&folder)
+                        switch::begun(&now, &next).save(&folder)
                     };
                     let out = hold(&night).to_scene(&mut *pc, &scene, &kept, slowly, closing == Closing::Yes, &mut keep, &mut say);
                     late = out.as_ref().ok().map(|out| (scene.clone(), out.late.clone()));
-                    out.map(|out| (Outcome { still: if closing == Closing::AskAfter { open } else { out.still }, ..out }, next))
+                    out.map(|out| (Outcome { still: if closing == Closing::AskAfter { open } else { out.still }, ..out }, Some(next)))
                 }
                 Job::Back(back) => {
                     cue(&mut *pc, Cue::Back);
-                    Ok((hold(&night).back(&mut *pc, back.scene.as_deref(), &back.before, &kept, &mut say), Now { active: back.scene, back: None }))
+                    Ok((hold(&night).back(&mut *pc, back.scene.as_deref(), &back.before, &kept, &mut say), Some(Now { active: back.scene, back: None })))
                 }
-                Job::Close(apps) => Ok((switch::close(&mut *pc, &apps, kept.patience, &mut say), now)),
+                Job::Close(apps) => Ok((switch::close(&mut *pc, &apps, kept.patience, &mut say), None)),
             };
             tell(News::Done(end));
             if let Some((scene, apps)) = late.filter(|(_, apps)| !apps.is_empty()) {
@@ -884,8 +901,10 @@ impl App {
         let went_to = self.run.take().and_then(|run| run.id).filter(|_| self.quietly);
         match end {
             Ok((outcome, now)) => {
-                self.now = now;
-                self.keep_now();
+                if let Some(now) = now {
+                    self.now = now;
+                    self.keep_now();
+                }
                 (self.skipped, self.still) = (outcome.skipped, outcome.still);
                 self.unasked = after && !self.still.is_empty();
                 self.ours = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).map(|s| (s.opens.clone(), Instant::now()));
@@ -1140,7 +1159,7 @@ impl App {
     }
 
     fn close(&mut self) {
-        self.keep_name();
+        self.keep_typed();
         // Keys that were being chosen when it closed are let go of.
         if self.settings.as_ref().is_some_and(settings::Settings::recording) {
             self.listen();
@@ -1191,7 +1210,7 @@ impl App {
     }
 
     fn quit(&mut self) {
-        self.keep_name();
+        self.keep_typed();
         self.window.hide();
         // The day comes back first, as nothing would do that until the next start.
         if self.night().is_none_or(|(owes, _)| owes) && let Some(keeper) = &self.keeper {

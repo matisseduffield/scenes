@@ -5,7 +5,7 @@ use crate::{
     cues::Cue,
     icon,
     scene::{App, Clock},
-    windows_desk::{each_monitor, is_called},
+    windows_desk::{class, each_monitor, is_called},
     system::{Done, Kind, Layout, Output, Sound, System, Trouble},
 };
 use std::{ffi::c_void, os::windows::process::CommandExt, path::PathBuf, ptr, sync::Mutex, time::Duration};
@@ -159,6 +159,11 @@ pub(crate) fn path_of(process: u32) -> String {
     }
 }
 
+/// The desktop and the taskbars belong to File Explorer. Asked to close, they offer to shut Windows down.
+pub(crate) fn is_windows_own(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
 /// The windows someone can see that belong to these, but not those that hang on another window.
 fn windows_of(processes: &[u32]) -> Vec<isize> {
     unsafe extern "system" fn add(window: HWND, all: LPARAM) -> i32 {
@@ -173,7 +178,7 @@ fn windows_of(processes: &[u32]) -> Vec<isize> {
     }
     let mut all: Vec<(isize, u32)> = Vec::new();
     unsafe { EnumWindows(Some(add), (&raw mut all) as LPARAM) };
-    all.into_iter().filter(|(_, owner)| processes.contains(owner)).map(|(window, _)| window).collect()
+    all.into_iter().filter(|(window, owner)| processes.contains(owner) && !is_windows_own(&class(*window as HWND))).map(|(window, _)| window).collect()
 }
 
 type Paths = Vec<DISPLAYCONFIG_PATH_INFO>;
@@ -329,6 +334,16 @@ pub(crate) fn range(screen: *mut c_void) -> Option<(u32, u32, u32)> {
     (there && most > least).then(|| (least, now.clamp(least, most), most))
 }
 
+/// How bright that is from 0 to 100, and back. To the nearest, or a monitor that counts to something else would be a little darker
+/// every time it gets back what it had.
+pub(crate) fn percent((least, now, most): (u32, u32, u32)) -> u8 {
+    ((u64::from(now - least) * 200 / u64::from(most - least) + 1) / 2) as u8
+}
+
+fn own_steps(least: u32, most: u32, to: u8) -> u32 {
+    least + ((u64::from(most - least) * u64::from(to.min(100)) + 50) / 100) as u32
+}
+
 /// Heard on whatever plays now. That isn't changed, and nor is its volume.
 pub fn play(cue: Cue, volume: u8) {
     // It plays on after this, so the sound has to stay where it is until the next one.
@@ -440,8 +455,8 @@ impl System for Pc {
     fn brightness(&mut self) -> Vec<(String, u8)> {
         let mut all = Vec::new();
         each_monitor(&mut |name, _, screen| {
-            if let Some((least, now, most)) = range(screen) {
-                all.push((name.to_owned(), ((now - least) * 100 / (most - least)) as u8));
+            if let Some(range) = range(screen) {
+                all.push((name.to_owned(), percent(range)));
             }
         });
         all
@@ -452,7 +467,7 @@ impl System for Pc {
         each_monitor(&mut |name, _, screen| {
             if is_called(name, wanted) {
                 done = match range(screen) {
-                    Some((least, _, most)) if unsafe { SetMonitorBrightness(screen, least + (most - least) * u32::from(to.min(100)) / 100) } != 0 => Ok(()),
+                    Some((least, _, most)) if unsafe { SetMonitorBrightness(screen, own_steps(least, most, to)) } != 0 => Ok(()),
                     _ => Err(failed("it doesn't listen")),
                 };
             }
@@ -583,6 +598,27 @@ mod tests {
         assert_eq!((paths.len(), modes.len()), (1, 2));
         assert_eq!(paths[0].targetInfo.id, 2);
         assert_eq!(unsafe { (paths[0].sourceInfo.Anonymous.modeInfoIdx, paths[0].targetInfo.Anonymous.modeInfoIdx) }, (0, 1));
+    }
+
+    #[test]
+    fn a_monitor_that_counts_differently_never_drifts() {
+        for (least, most) in [(0, 100), (0, 255), (0, 10), (10, 60), (0, 70), (0, 1000), (0, 65_535), (1, 2)] {
+            for to in 0..=100 {
+                let told = own_steps(least, most, to);
+                assert!((least..=most).contains(&told));
+                // What it says of itself, written down and given back, is the very same.
+                assert_eq!(percent((least, own_steps(least, most, percent((least, told, most))), most)), percent((least, told, most)), "{to} of {least} to {most}");
+            }
+            assert_eq!((percent((least, least, most)), percent((least, most, most))), (0, 100));
+        }
+        // One with fewer steps gets back the very step it was on.
+        assert!((0..=70).all(|now| own_steps(0, 70, percent((0, now, 70))) == now));
+    }
+
+    #[test]
+    fn closing_file_explorer_leaves_the_desktop_and_the_taskbar() {
+        assert!(["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].into_iter().all(is_windows_own));
+        assert!(!is_windows_own("CabinetWClass") && !is_windows_own(""));
     }
 
     #[test]

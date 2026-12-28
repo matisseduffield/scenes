@@ -283,7 +283,7 @@ impl App {
     }
 
     fn go_to(&mut self, section: Section) {
-        self.keep_name();
+        self.keep_typed();
         self.question = None;
         if self.settings.as_mut().is_some_and(|s| s.recording.take().is_some()) {
             self.listen();
@@ -632,6 +632,18 @@ impl App {
         let name = naming.text.trim().to_owned();
         if !name.is_empty() && self.kept.scene(&naming.id).is_some_and(|s| s.name != name) {
             self.change(&naming.id, |s| s.name = name);
+        }
+    }
+
+    /// A name or a time that's still being typed, for the scene whose page this is.
+    pub(super) fn keep_typed(&mut self) {
+        self.keep_name();
+        self.keep_dusk();
+        let Some(settings) = &mut self.settings else { return };
+        let (Some(text), Section::Scene(id)) = (settings.timing.take(), settings.section.clone()) else { return };
+        forget_typing(&self.ctx, time_box());
+        if let Some(minute) = scene::At::read(&text) {
+            self.change(&id, |s| if let Some(at) = &mut s.at { at.minute = minute });
         }
     }
 

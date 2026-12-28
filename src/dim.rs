@@ -24,7 +24,7 @@ const STEPS: i64 = 40;
 const LOOK: i64 = 60;
 /// A monitor may round what it's told.
 const ROUND: u8 = 2;
-/// After so long without it, a monitor isn't waited for any more.
+/// After so long without it, a monitor isn't waited for any more. One that's here gets back what it had, however long the PC was off.
 const GONE: i64 = 7 * DAY;
 
 /// The time on the clock, to the second.
@@ -234,7 +234,7 @@ pub struct Earlier {
 impl Night {
     pub fn load(folder: &Path) -> Self {
         let file = folder.join("night.json");
-        let kept: Self = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let kept: Self = disk::patiently(|| std::fs::read(&file)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         Self { file: Some(file), ..kept }
     }
 
@@ -284,6 +284,11 @@ impl Night {
         let until = Times { timers, active: self.active.as_deref() }.over(now);
         self.pause = Some(Pause { until, off: false });
         self.lamps.iter_mut().filter(|l| l.glide.is_none()).for_each(|l| l.from = l.to);
+    }
+
+    /// One that was dimmed and doesn't answer just now gets this as soon as it does.
+    fn owe(&mut self, id: &str, day: u8) {
+        self.lamps.iter_mut().filter(|l| l.id == id).for_each(|l| (l.day, l.glide) = (day, None));
     }
 
     /// Where one should be now, and whether it's done with then.
@@ -375,14 +380,14 @@ impl Night {
             return Ok(());
         }
         let now = system.moment().whole();
+        let there = system.present();
         let was = (self.pause, self.lamps.len());
         self.pause = self.pause.filter(|p| now < p.until && !timers.is_empty());
-        self.lamps.retain(|l| now - l.since <= GONE);
+        self.lamps.retain(|l| now - l.since <= GONE || there.contains(&l.id));
         let forgot = was != (self.pause, self.lamps.len());
         let span = self.span(timers, now);
         let enters = |lamp: &Lamp, paused: bool| lamp.glide.is_none() && !paused && span.is_some_and(|s| s.since != lamp.since);
 
-        let there = system.present();
         if there != self.there {
             self.there = there.clone();
             self.deaf.clear();
@@ -513,14 +518,20 @@ impl Night {
         let now = system.moment().whole();
         if own {
             self.pause = None;
+            // Another scene may still have been on its way.
+            self.lamps.iter_mut().for_each(|l| l.glide = None);
             if !slowly {
                 self.hurry = self.span(&timers, now).map(|s| s.since);
             }
         } else if scene.bright.is_some() {
             let read = system.brightness();
             for id in system.present() {
+                let Some(day) = scene.level(&id) else { continue };
+                let Some(bright) = level(&read, &id) else {
+                    self.owe(&id, day);
+                    continue;
+                };
                 self.lamps.retain(|l| l.id != id);
-                let (Some(day), Some(bright)) = (scene.level(&id), level(&read, &id)) else { continue };
                 if slow || whose.is_some() {
                     let glide = slow.then(|| (now, i64::from(scene.fade) * 60));
                     self.lamps.push(Lamp { day, glide, ..Lamp::new(&id, bright, now) });
@@ -541,7 +552,8 @@ impl Night {
 
     /// The same as `switch::back`. `scene` is the one that was on.
     pub fn back(&mut self, system: &mut dyn System, scene: Option<&str>, before: &Before, kept: &Kept, say: &mut dyn FnMut(Step)) -> Outcome {
-        self.active = scene.map(str::to_owned);
+        let left = std::mem::replace(&mut self.active, scene.map(str::to_owned));
+        let lit = !before.bright.is_empty() || left.and_then(|id| kept.scene(&id)).is_some_and(|s| s.bright.is_some());
         let timers = kept.timers();
         let now = system.moment().whole();
         let whose = self.whose(&timers, now);
@@ -553,9 +565,12 @@ impl Night {
             }
         }
         let mut out = switch::back(system, &to, say);
-        if !before.bright.is_empty() {
+        if lit {
             let read = system.brightness();
-            self.lamps.retain(|l| level(&before.bright, &l.id).is_none());
+            self.lamps.retain(|l| level(&before.bright, &l.id).is_none() || level(&read, &l.id).is_none());
+            // Those left didn't answer now or back then.
+            let owed: Vec<_> = self.lamps.iter().filter_map(|l| Some((l.id.clone(), level(&before.earlier.days, &l.id).or(level(&before.bright, &l.id))?))).collect();
+            owed.iter().for_each(|(id, day)| self.owe(id, *day));
             self.pause = None;
             if whose.is_some() {
                 for (id, bright) in &before.bright {

@@ -5,7 +5,7 @@ use crate::{
     glow::{Answer, Glow, Monitor, identity},
     places::{Area, Desk, Fixed, Open, Windows},
     scene::Clock,
-    windows_system::{Pc, displays, path_of, range},
+    windows_system::{Pc, displays, is_windows_own, path_of, percent, range},
 };
 use std::{ffi::c_void, ptr};
 use windows_sys::Win32::{
@@ -138,7 +138,7 @@ impl Glow for Pc {
     fn monitors(&mut self) -> Vec<Monitor> {
         let mut all: Vec<Monitor> = Vec::new();
         each_monitor(&mut |id, name, handle| {
-            let answer = range(handle).map_or(Answer::Silent, |(least, now, most)| Answer::Ready(((now - least) * 100 / (most - least)) as u8));
+            let answer = range(handle).map_or(Answer::Silent, |range| Answer::Ready(percent(range)));
             all.push(Monitor { id: id.into(), name: name.into(), answer });
         });
         // Those that can't even be talked to.
@@ -181,7 +181,7 @@ fn out_of_reach(process: u32) -> bool {
     }
 }
 
-fn class(window: HWND) -> String {
+pub(crate) fn class(window: HWND) -> String {
     let mut name = [0_u16; 128];
     unsafe { GetClassNameW(window, name.as_mut_ptr(), name.len() as i32) };
     text(&name)
@@ -239,7 +239,7 @@ impl Windows for Pc {
             // On another desktop, or an app that Windows has put to sleep.
             let mut hidden = 0_u32;
             DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, (&raw mut hidden).cast(), 4);
-            if hidden != 0 || more & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 || matches!(class(window).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            if hidden != 0 || more & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 || is_windows_own(&class(window)) {
                 return None;
             }
             let process = owner(window);

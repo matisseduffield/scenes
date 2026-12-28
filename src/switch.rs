@@ -25,6 +25,9 @@ pub struct Before {
     pub earlier: Earlier,
     #[serde(default)]
     pub windows: Vec<Place>,
+    /// The switch this was written down for hasn't got to its end.
+    #[serde(default)]
+    pub half: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +73,9 @@ pub struct Outcome {
 /// Steam says goodbye to its servers first, so it gets at least this long.
 pub const STEAM: Duration = Duration::from_secs(20);
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
+/// How long a screen that has only just come on is left alone before it's asked or told again, and how often it is.
+const WAKES: Duration = Duration::from_millis(700);
+const TIMES: usize = 3;
 
 /// The outputs that could be meant by the headset or the speakers. `chosen` is the one picked by hand: if that's unplugged there's
 /// none. Without it, the headset is Sonar and never the headset behind it, and the speakers are the monitor.
@@ -184,9 +190,10 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
             Err(why) => out.skipped.push(why.into()),
         }
     }
+    let mut woken = false;
     if scene.display {
         say(Step::Screens);
-        change_screens(system, scene.screens, &mut out);
+        woken = change_screens(system, scene.screens, &mut out);
     }
     if let Some(mic) = &scene.mic {
         say(Step::Sound);
@@ -202,7 +209,15 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
         }
     }
     if let Some(bright) = scene.bright {
-        let (ready, silent): (Vec<_>, Vec<_>) = system.monitors().into_iter().partition(|m| m.answer != Answer::Silent);
+        let mut here = system.monitors();
+        for _ in 1..TIMES {
+            if !woken || here.iter().all(|m| m.answer != Answer::Silent) {
+                break;
+            }
+            system.wait(WAKES);
+            here = system.monitors();
+        }
+        let (ready, silent): (Vec<_>, Vec<_>) = here.into_iter().partition(|m| m.answer != Answer::Silent);
         let screens: Vec<(String, u8)> = ready.into_iter().map(|m| (scene.level(&m.id).unwrap_or(bright), m.id)).map(|(to, id)| (id, to)).collect();
         if screens.is_empty() || !change_brightness(system, &screens) {
             out.skipped.push("The brightness didn’t change".into());
@@ -257,7 +272,8 @@ fn change_sound(system: &mut dyn System, to: &Sound, volume: u8, out: &mut Outco
     }
 }
 
-fn change_screens(system: &mut dyn System, to: Screens, out: &mut Outcome) {
+/// True if a screen has come on.
+fn change_screens(system: &mut dyn System, to: Screens, out: &mut Outcome) -> bool {
     let on = system.layout().map_or(0, |l| l.screens);
     let done = match to {
         Screens::Both if on >= 2 => Ok(()),
@@ -267,18 +283,19 @@ fn change_screens(system: &mut dyn System, to: Screens, out: &mut Outcome) {
         Screens::Main => system.main_only(),
     };
     match done {
-        Ok(()) => {}
+        Ok(()) => return to == Screens::Both && on < 2,
         Err(Trouble::Missing) => out.skipped.push("No second screen found".into()),
         Err(Trouble::Failed(_)) => out.skipped.push("The screens didn’t change".into()),
     }
+    false
 }
 
 /// A screen that has only just come on may not listen yet, so it's told a few times.
 fn change_brightness(system: &mut dyn System, to: &[(String, u8)]) -> bool {
     let mut left = to.to_vec();
-    for again in 0..3 {
+    for again in 0..TIMES {
         if again > 0 {
-            system.wait(Duration::from_millis(700));
+            system.wait(WAKES);
         }
         left.retain(|(screen, bright)| system.set_brightness(screen, *bright).is_err());
         if left.is_empty() {
@@ -367,15 +384,25 @@ impl Before {
 }
 
 /// What's kept once this scene is chosen. Choosing the one that's on again keeps the way back, and only adds what it changes now and
-/// didn't the first time.
+/// didn't the first time. So does choosing any after a switch that was cut short: how things are now is only half of one.
 pub fn after(now: &Now, scene: &str, before: &Before) -> Now {
     let back = match &now.back {
-        Some(back) if now.active.as_deref() == Some(scene) => {
+        Some(back) if now.active.as_deref() == Some(scene) || back.before.half => {
             let mut back = back.clone();
             back.before.fill(before);
+            back.before.half = false;
             back
         }
         _ => Back { scene: now.active.clone(), before: before.clone() },
     };
     Now { active: Some(scene.into()), back: Some(back) }
+}
+
+/// What's written down before anything changes. The scene only counts as on once it's done.
+pub fn begun(now: &Now, next: &Now) -> Now {
+    let mut back = next.back.clone();
+    if let Some(back) = &mut back {
+        back.before.half = true;
+    }
+    Now { active: now.active.clone(), back }
 }
