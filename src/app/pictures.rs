@@ -169,6 +169,16 @@ fn pictures() {
             screen.app.kept.details = false;
             screen.settle();
             save("a7 no details", &screen);
+            screen.app.kept.details = true;
+            screen.app.switch_to("work");
+            screen.settle();
+            let since = screen.pc.world().clock.whole();
+            screen.app.kept.scenes[2].at = Some(scenes::scene::At { minute: 1320, days: 0x7F, until: Some(420) });
+            screen.app.came("night", Some(since));
+            screen.settle();
+            screen.app.still.clear();
+            screen.settle();
+            save("a8 until", &screen);
         });
         s.spawn(|| {
             let mut screen = Screen::new(scale);
@@ -225,6 +235,8 @@ fn pictures() {
             screen.press("At a set time");
             screen.wait(0.6);
             save("e4 all on", &screen);
+            screen.press("End");
+            save("e4b with an end", &screen);
             screen.press("When an app starts");
             screen.settle();
             screen.press("Netflix");
@@ -465,6 +477,14 @@ fn frames() {
     let at = screen.place("At a set time");
     screen.quick(at);
     strip("g3 set time", &mut screen, 6, 3);
+    screen.settle();
+    let at = screen.place("End");
+    screen.quick(at);
+    strip("g3b an end", &mut screen, 6, 2);
+    screen.settle();
+    let at = screen.place("7:00") + vec2(47.0, 0.0);
+    screen.quick(at);
+    strip("g3c no end", &mut screen, 6, 2);
     screen.settle();
     screen.scroll_up();
     let at = screen.place("Steam") + vec2(16.0, -47.0);

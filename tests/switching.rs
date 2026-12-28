@@ -5,7 +5,7 @@ use scenes::{
     scene::{App, At, Clock, Keys, Kept, Look, Now, Scene, Screens, Speaker},
     switch::{self, Before, Outcome, Step},
     system::Sound,
-    watch::{self, Watcher},
+    watch::{Watched, Watcher, Word},
 };
 use std::{path::PathBuf, time::Duration};
 
@@ -195,7 +195,7 @@ fn what_is_kept_comes_back() {
     assert_eq!(Kept::load(&folder), kept);
     let mut pc = Pretend::default();
     let (_, before, _) = go(&mut pc, &kept, "night");
-    let now = switch::after(&Now { active: Some("play".into()), back: None }, "night", &before);
+    let now = switch::after(&Now { active: Some("play".into()), back: None, timed: None }, "night", &before);
     now.save(&folder).unwrap();
     assert_eq!(Now::load(&folder), now);
     let left: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).collect();
@@ -310,7 +310,7 @@ fn every_new_option_is_kept() {
     let mut kept = Kept { ask: false, sounds: true, loud: 35, patience: 15, details: false, tell: true, ..Default::default() };
     let scene = &mut kept.scenes[2];
     (scene.keys, scene.mic, scene.bright) = (Some(Keys { with: 3, key: b'N' }), Some("yeti".into()), Some(30));
-    (scene.at, scene.starts) = (Some(At { minute: 1350, days: 0b11111 }), Some(App::new("Netflix", "netflix.exe")));
+    (scene.at, scene.starts) = (Some(At { minute: 1350, days: 0b11111, until: None }), Some(App::new("Netflix", "netflix.exe")));
     kept.save(&folder).unwrap();
     assert_eq!(Kept::load(&folder), kept);
     std::fs::remove_dir_all(folder).unwrap();
@@ -370,7 +370,7 @@ fn times_are_read_the_way_people_write_them() {
     for text in ["", "24:00", "22:60", "13 pm", "0 am", "22:3", "ten", "1:2:3", "-1", "٢٢"] {
         assert_eq!(At::read(text), None, "{text}");
     }
-    assert_eq!(At { minute: 425, days: 1 }.says(), "7:05");
+    assert_eq!(At { minute: 425, days: 1, until: None }.says(), "7:05");
 }
 
 #[test]
@@ -379,14 +379,14 @@ fn a_time_comes_once_on_its_days_and_never_late() {
     let at = |day, hour, minute| Clock::new(2026, 12, day, hour * 60u16 + minute);
     assert_eq!((at(27, 0, 0).weekday(), Clock::new(2028, 2, 29, 0).weekday()), (6, 1));
     assert_eq!(Clock::new(2027, 1, 1, 0).day - at(31, 0, 0).day, 1);
-    let night = At { minute: 22 * 60, days: 0b0011111 };
+    let night = At { minute: 22 * 60, days: 0b0011111, until: None };
     assert!(night.due(at(28, 21, 59), at(28, 22, 0)));
     assert!(!night.due(at(28, 22, 0), at(28, 22, 1)), "only once");
     assert!(!night.due(at(27, 21, 59), at(27, 22, 0)), "not on a Sunday");
     assert!(night.due(at(28, 20, 0), at(28, 22, 9)), "after a short sleep");
     assert!(!night.due(at(28, 20, 0), at(28, 23, 0)), "not an hour late");
     // Just before midnight, seen just after it.
-    let late = At { minute: 1439, days: 1 };
+    let late = At { minute: 1439, days: 1, until: None };
     assert!(late.due(at(28, 23, 58), at(29, 0, 1)) && !late.due(at(29, 23, 58), at(30, 0, 1)));
 }
 
@@ -394,24 +394,25 @@ fn a_time_comes_once_on_its_days_and_never_late() {
 fn a_scene_comes_when_its_app_starts_but_not_if_it_was_open() {
     let mut pc = Pretend::default();
     let mut scene = Scene::new("film", "Film", Look::Dawn);
-    assert_eq!(watch::rest(std::slice::from_ref(&scene)), None, "nothing wakes up for nothing");
+    let watched = |scene: &Scene| Watched { scenes: vec![scene.clone()], end: None };
+    assert_eq!(watched(&scene).rest(), None, "nothing wakes up for nothing");
     scene.starts = Some(App::new("Netflix", "netflix.exe"));
-    let scenes = [scene];
-    assert!(watch::rest(&scenes).is_some());
+    let scenes = watched(&scene);
+    assert!(scenes.rest().is_some());
     let mut watcher = Watcher::default();
     pc.change(|w| w.open.push("Netflix".into()));
     assert_eq!(watcher.look(&mut pc, &scenes), None);
     pc.change(|w| w.open.clear());
     assert_eq!(watcher.look(&mut pc, &scenes), None);
     pc.change(|w| w.open.push("Netflix".into()));
-    assert_eq!(watcher.look(&mut pc, &scenes).as_deref(), Some("film"));
+    assert_eq!(watcher.look(&mut pc, &scenes), Some(Word::Came("film".into(), None)));
     assert_eq!(watcher.look(&mut pc, &scenes), None, "only once");
 }
 
 #[test]
 fn a_copy_does_not_come_by_itself() {
     let mut kept = Kept::default();
-    (kept.scenes[0].keys, kept.scenes[0].at) = (Some(Keys { with: 3, key: b'P' }), Some(At { minute: 5, days: 1 }));
+    (kept.scenes[0].keys, kept.scenes[0].at) = (Some(Keys { with: 3, key: b'P' }), Some(At { minute: 5, days: 1, until: None }));
     let id = kept.copy("play").unwrap();
     assert_eq!(kept.scenes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Play", "Play 2", "Work", "Night"]);
     let copy = kept.scene(&id).unwrap();
@@ -455,7 +456,7 @@ fn busy(file: PathBuf) -> std::thread::JoinHandle<()> {
 fn a_file_that_is_busy_for_a_moment_is_not_taken_for_none() {
     let folder = folder("busy");
     let kept = Kept { patience: 15, ..Default::default() };
-    let now = Now { active: Some("play".into()), back: None };
+    let now = Now { active: Some("play".into()), back: None, timed: None };
     kept.save(&folder).unwrap();
     now.save(&folder).unwrap();
     let held = busy(Kept::file(&folder));
@@ -470,21 +471,22 @@ fn a_file_that_is_busy_for_a_moment_is_not_taken_for_none() {
 #[test]
 fn of_two_times_that_have_come_the_later_one_counts() {
     let mut pc = Pretend::default();
-    let at = |id: &str, minute| Scene { at: Some(At { minute, days: 0x7F }), ..Scene::new(id, id, Look::Dawn) };
+    let at = |id: &str, minute| Scene { at: Some(At { minute, days: 0x7F, until: None }), ..Scene::new(id, id, Look::Dawn) };
     // Asleep from ten to four past, in either order.
     for scenes in [[at("ten", 1320), at("later", 1323)], [at("later", 1323), at("ten", 1320)]] {
+        let scenes = Watched { scenes: scenes.to_vec(), end: None };
         let mut watcher = Watcher::default();
         pc.change(|w| w.clock.minute = 1310);
         assert_eq!(watcher.look(&mut pc, &scenes), None);
         pc.change(|w| w.clock.minute = 1324);
-        assert_eq!(watcher.look(&mut pc, &scenes).as_deref(), Some("later"));
+        assert_eq!(watcher.look(&mut pc, &scenes), Some(Word::Came("later".into(), Some(pc.world().clock.day * 1440 + 1323))));
     }
 }
 
 #[test]
 fn a_time_does_not_come_twice_when_the_clock_goes_back() {
     let mut pc = Pretend::default();
-    let scenes = [Scene { at: Some(At { minute: 150, days: 0x7F }), ..Scene::new("film", "Film", Look::Dawn) }];
+    let scenes = Watched { scenes: vec![Scene { at: Some(At { minute: 150, days: 0x7F, until: None }), ..Scene::new("film", "Film", Look::Dawn) }], end: None };
     let mut watcher = Watcher::default();
     let mut came = |day: i64, minute: u16| {
         pc.change(|w| w.clock = Clock { day: 20_000 + day, minute });
@@ -506,7 +508,7 @@ fn after_a_switch_that_was_cut_short_the_way_back_leads_to_before_it() {
     // The program ends in the middle: there's sound, but still both screens.
     let (_, before, _) = go(&mut pc, &kept, "night");
     pc.change(|w| w.on = 2);
-    let now = Now { active: Some("work".into()), back: None };
+    let now = Now { active: Some("work".into()), back: None, timed: None };
     switch::begun(&now, &switch::after(&now, "night", &before)).save(&folder).unwrap();
     let cut = Now::load(&folder);
     assert_eq!((cut.active.as_deref(), cut.back.as_ref().unwrap().before.sound.as_ref()), (Some("work"), Some(&was.sound)));

@@ -14,13 +14,14 @@ use scenes::{
     keeper::{Heard, Keeper, Say, Shared, hold},
     places::{self, Desk, Place},
     icons::Icon,
+    ending::Timed,
     logos,
     pretend::Pretend,
     scene::{self, Back, Kept, Keys, Look, Now, Scene, Screens, Speaker},
     scenery,
     switch::{self, Outcome, Step},
     system::{Output, System},
-    watch::{self, Watcher},
+    watch::{Watched, Watcher, Word},
     windows_system::Pc,
 };
 use std::{
@@ -34,6 +35,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+mod ending_tests;
 mod parts;
 #[cfg(test)]
 mod pictures;
@@ -85,6 +88,8 @@ enum Closing {
 enum Job {
     Scene(Scene, Closing),
     Back(Back),
+    /// The scene with this name is over.
+    Over(Box<Timed>, String),
     /// Asks these to close once more.
     Close(Vec<scene::App>),
 }
@@ -99,6 +104,8 @@ struct Run {
     back: bool,
     /// It puts windows in their places.
     puts: bool,
+    /// The name of the scene that's over.
+    over: Option<String>,
     news: mpsc::Receiver<News>,
 }
 
@@ -124,8 +131,10 @@ enum Found {
     Dims(String),
     /// How a monitor was before a slider changed it, while this scene is on.
     Was(Option<String>, switch::Before),
-    /// This scene comes by itself.
-    Came(String),
+    /// This scene comes by itself, and when its time was if that's why.
+    Came(String, Option<i64>),
+    /// The scene that's on is over by now.
+    Over(i64),
     Saved(Result<(), String>),
     Loaded(Result<Vec<Scene>, String>),
     Apps(Vec<scene::App>),
@@ -223,14 +232,16 @@ pub struct App {
     /// The scene that comes now does so by itself, and may take its time.
     slowly: bool,
     /// A scene that wanted to come by itself during a switch, until that's done.
-    waiting: Option<String>,
+    waiting: Option<(String, Option<i64>)>,
+    /// When the time was of the scene that comes now.
+    when: Option<i64>,
     /// The scene that has begun to dim, until someone has seen it.
     dims: Option<String>,
     /// The scenes behind the keys that are listened for, and those whose keys another program has.
     keyed: Vec<String>,
     taken: HashSet<String>,
     /// Looks out for scenes that come by themselves. Only there once one does.
-    watcher: Option<mpsc::Sender<Vec<Scene>>>,
+    watcher: Option<mpsc::Sender<Watched>>,
     apps: Option<Vec<scene::App>>,
     finder: (mpsc::Sender<Found>, mpsc::Receiver<Found>),
     icons: HashMap<String, Option<image::RgbaImage>>,
@@ -406,6 +417,7 @@ impl App {
             turn: Arc::default(),
             slowly: false,
             waiting: None,
+            when: None,
             dims: None,
             keyed: Vec::new(),
             taken: HashSet::new(),
@@ -484,8 +496,8 @@ impl App {
             self.gone();
         }
         self.take_news();
-        if self.run.is_none() && let Some(id) = self.waiting.take() {
-            self.came(&id);
+        if self.run.is_none() && let Some((id, when)) = self.waiting.take() {
+            self.came(&id, when);
         }
         while let Ok(found) = self.finder.1.try_recv() {
             match found {
@@ -515,7 +527,8 @@ impl App {
                         }
                     }
                 }
-                Found::Came(id) => self.came(&id),
+                Found::Came(id, when) => self.came(&id, when),
+                Found::Over(now) => self.ended(now),
                 Found::Saved(Ok(())) => self.toast = Some(Toast::good("Saved")),
                 Found::Saved(Err(why)) | Found::Loaded(Err(why)) => self.say(why),
                 Found::Loaded(Ok(scenes)) => self.replace(scenes, "Scenes loaded"),
@@ -572,30 +585,42 @@ impl App {
         self.keyed = keys.into_iter().map(|(id, _)| id).collect();
         self.taken = refused.into_iter().map(|at| self.keyed[at].clone()).collect();
         self.tend();
+        self.watch();
+    }
 
-        let watched: Vec<Scene> = self.kept.scenes.iter().filter(|s| s.watches()).cloned().collect();
+    /// Tells the one who looks out for them which scenes come by themselves, and when the one that's on is over.
+    fn watch(&mut self) {
+        let source = &self.source;
+        // A switch that's going on writes down its own.
+        if self.run.is_none() && self.now.follow(&self.kept, || source.system().clock().whole()) {
+            self.keep_now();
+        }
+        let scenes: Vec<Scene> = self.kept.scenes.iter().filter(|s| s.watches()).cloned().collect();
+        let watched = Watched { scenes, end: self.now.timed.as_ref().filter(|t| t.until.is_some()).cloned() };
         if self.watcher.is_none() {
-            if watched.is_empty() {
+            if watched.scenes.is_empty() {
                 return;
             }
-            let (send, scenes) = mpsc::channel::<Vec<Scene>>();
+            let (send, orders) = mpsc::channel::<Watched>();
             self.watcher = Some(send);
             self.ask(move |pc, tell| {
                 let mut watcher = Watcher::default();
-                let mut watched = Vec::new();
+                let mut watched = Watched::default();
                 loop {
                     // With nothing to look out for it sleeps until there is.
-                    let news = match watch::rest(&watched) {
-                        Some(long) => scenes.recv_timeout(long),
-                        None => scenes.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+                    let news = match watched.rest() {
+                        Some(long) => orders.recv_timeout(long),
+                        None => orders.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
                     };
                     match news {
                         Ok(now) => watched = now,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
-                    if let Some(id) = watcher.look(pc, &watched) {
-                        tell(Found::Came(id));
+                    match watcher.look(pc, &watched) {
+                        Some(Word::Came(id, when)) => tell(Found::Came(id, when)),
+                        Some(Word::Over(now)) => tell(Found::Over(now)),
+                        None => {}
                     }
                 }
             });
@@ -616,10 +641,10 @@ impl App {
         }
     }
 
-    fn came(&mut self, id: &str) {
+    fn came(&mut self, id: &str, when: Option<i64>) {
         // It's said only once, so it isn't lost.
         if self.run.is_some() {
-            self.waiting = Some(id.to_owned());
+            self.waiting = Some((id.to_owned(), when));
             return;
         }
         let Some(scene) = self.kept.scene(id) else { return };
@@ -627,10 +652,29 @@ impl App {
         let ours = |app: &scene::App| self.ours.as_ref().is_some_and(|(apps, when)| when.elapsed() < Duration::from_secs(60) && apps.iter().any(|one| one.same(app)));
         let wanted = scene.at.is_some() || scene.starts.as_ref().is_some_and(|app| !ours(app));
         if wanted && self.now.active.as_deref() != Some(id) {
-            self.slowly = true;
+            (self.slowly, self.when) = (true, when);
             self.quietly_to(id, Closing::AskAfter);
-            self.slowly = false;
+            (self.slowly, self.when) = (false, None);
         }
+    }
+
+    /// The scene that's on may be over. While something else is going on that waits, as it's said again after that.
+    fn ended(&mut self, now: i64) {
+        if self.run.is_some() {
+            return;
+        }
+        let Some(scene) = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).cloned() else { return };
+        let Some(timed) = self.now.timed.as_mut().filter(|timed| timed.over(now)) else { return };
+        // The PC was off or asleep until its time came once more.
+        if let Some(again) = scene.at.and_then(|at| at.within(now)).filter(|start| *start > timed.since) {
+            timed.since = again;
+            self.keep_now();
+            return self.watch();
+        }
+        let mut timed = timed.clone();
+        timed.fold(&self.kept, |under| under.over(now));
+        self.start(Job::Over(Box::new(timed), scene.name));
+        self.quietly = true;
     }
 
     // ------------------------------------------------------------ brightness outside of a switch
@@ -723,6 +767,10 @@ impl App {
         {
             back.scene = None;
         }
+        if let Some(timed) = &mut self.now.timed {
+            timed.fold(&self.kept, |_| false);
+            timed.back.scene.take_if(|id| self.kept.scene(id).is_none());
+        }
         self.keep_now();
         self.toast = Some(Toast::new(words).with(undo));
         self.keep();
@@ -746,8 +794,13 @@ impl App {
                 if self.now.active.is_none() {
                     self.now = now;
                     self.keep_now();
-                } else if self.now.active == now.active && let (Some(back), Some(was)) = (&mut self.now.back, now.back) && back.scene.is_none() {
-                    back.scene = was.scene;
+                } else if self.now.active == now.active {
+                    if let (Some(back), Some(was)) = (&mut self.now.back, now.back) && back.scene.is_none() {
+                        back.scene = was.scene;
+                    }
+                    if self.now.timed.is_some() && now.timed.is_some() {
+                        self.now.timed = now.timed;
+                    }
                     self.keep_now();
                 }
                 self.arrive(&scenes);
@@ -796,17 +849,19 @@ impl App {
         let id = match &job {
             Job::Scene(scene, _) => Some(scene.id.clone()),
             Job::Back(back) => back.scene.clone().or_else(|| self.now.active.clone()),
+            Job::Over(timed, _) => timed.back.scene.clone().or_else(|| self.now.active.clone()),
             Job::Close(_) => self.now.active.clone(),
         };
         let after = matches!(&job, Job::Scene(_, Closing::AskAfter));
-        let back = matches!(&job, Job::Back(_));
+        let back = matches!(&job, Job::Back(_) | Job::Over(..));
+        let over = if let Job::Over(_, name) = &job { Some(name.clone()) } else { None };
         let puts = matches!(&job, Job::Scene(scene, _) if scene.puts && !scene.windows().is_empty());
         // The last one may have left these where it ended.
         motion::jump(&self.ctx, progress(), 0.0);
         forget_words(&self.ctx, step_words());
         let (send, news) = mpsc::channel();
         let (ctx, source, kept, now, folder) = (self.ctx.clone(), self.source.clone(), self.kept.clone(), self.now.clone(), self.folder.clone());
-        let (night, slowly, finder) = (self.night.clone(), self.slowly, self.finder.0.clone());
+        let (night, slowly, when, finder) = (self.night.clone(), self.slowly, self.when, self.finder.0.clone());
         let turn = self.turn.clone();
         let mine = turn.fetch_add(1, Ordering::Relaxed) + 1;
         std::thread::spawn(move || {
@@ -836,11 +891,21 @@ impl App {
                     };
                     let out = hold(&night).to_scene(&mut *pc, &scene, &kept, slowly, closing == Closing::Yes, &mut keep, &mut say);
                     late = out.as_ref().ok().map(|out| (scene.clone(), out.late.clone()));
+                    if let (Some(when), Ok(_)) = (when, &out) {
+                        let before = next.back.as_ref().map(|back| back.before.clone()).unwrap_or_default();
+                        let left = hold(&night).left(&mut *pc, &scene, &before);
+                        next = next.time(&now, &scene, &kept, when, left);
+                    }
                     out.map(|out| (Outcome { still: if closing == Closing::AskAfter { open } else { out.still }, ..out }, Some(next)))
                 }
                 Job::Back(back) => {
                     cue(&mut *pc, Cue::Back);
-                    Ok((hold(&night).back(&mut *pc, back.scene.as_deref(), &back.before, &kept, &mut say), Some(Now { active: back.scene, back: None })))
+                    Ok((hold(&night).back(&mut *pc, back.scene.as_deref(), &back.before, &kept, &mut say), Some(Now { active: back.scene, back: None, timed: None })))
+                }
+                Job::Over(timed, _) => {
+                    cue(&mut *pc, Cue::Back);
+                    let next = Now::ended(&timed, &kept);
+                    Ok((hold(&night).over(&mut *pc, next.active.as_deref(), &timed.back.before, &timed.left, &kept, &mut say), Some(next)))
                 }
                 Job::Close(apps) => Ok((switch::close(&mut *pc, &apps, kept.patience, &mut say), None)),
             };
@@ -854,7 +919,7 @@ impl App {
             }
         });
         (self.skipped, self.still, self.unasked, self.question, self.quietly) = (Vec::new(), Vec::new(), false, None, false);
-        self.run = Some(Run { id, step: None, after, back, puts, news });
+        self.run = Some(Run { id, step: None, after, back, puts, over, news });
     }
 
     fn switch_to(&mut self, id: &str) {
@@ -898,6 +963,7 @@ impl App {
         let after = self.run.as_ref().is_some_and(|run| run.after);
         let back = self.run.as_ref().is_some_and(|run| run.back);
         let puts = self.run.as_ref().is_some_and(|run| run.puts);
+        let over = self.run.as_mut().and_then(|run| run.over.take());
         let went_to = self.run.take().and_then(|run| run.id).filter(|_| self.quietly);
         match end {
             Ok((outcome, now)) => {
@@ -912,6 +978,7 @@ impl App {
             Err(why) => self.skipped = vec![why],
         }
         self.tend();
+        self.watch();
         if self.settings.is_some() {
             self.look_around();
         }
@@ -929,8 +996,14 @@ impl App {
                 self.say(words);
             }
         } else if !self.open && let Some(words) = self.still_words().or_else(|| self.skipped.first().cloned()) {
-            let title = went_to.and_then(|id| self.kept.scene(&id)).map_or_else(|| NAME.into(), |scene| format!("{} is on", scene.name));
+            let title = match over {
+                Some(name) => format!("{name} is over"),
+                None => went_to.and_then(|id| self.kept.scene(&id)).map_or_else(|| NAME.into(), |scene| format!("{} is on", scene.name)),
+            };
             self.notify(title, words);
+        } else if !self.open && self.kept.tell && let Some(name) = over {
+            let to = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).map_or_else(|| "Back to how it was".into(), |scene| format!("Back to {}", scene.name));
+            self.notify(format!("{name} is over"), to);
         } else if !self.open && self.kept.tell && let Some(scene) = went_to.and_then(|id| self.kept.scene(&id)) {
             self.notify(format!("{} is on", scene.name), "Switched by itself".into());
         }
@@ -1242,7 +1315,11 @@ fn premultiplied(mut picture: image::RgbaImage) -> image::RgbaImage {
 
 impl eframe::App for App {
     /// Also runs while the popup is hidden.
-    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        // Drawing may be held back, and unanswered this would end the app.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         self.take_events();
     }
 

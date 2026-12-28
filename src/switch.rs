@@ -395,7 +395,7 @@ pub fn after(now: &Now, scene: &str, before: &Before) -> Now {
         }
         _ => Back { scene: now.active.clone(), before: before.clone() },
     };
-    Now { active: Some(scene.into()), back: Some(back) }
+    Now { active: Some(scene.into()), back: Some(back), timed: None }
 }
 
 /// What's written down before anything changes. The scene only counts as on once it's done.
@@ -404,5 +404,5 @@ pub fn begun(now: &Now, next: &Now) -> Now {
     if let Some(back) = &mut back {
         back.before.half = true;
     }
-    Now { active: now.active.clone(), back }
+    Now { active: now.active.clone(), back, timed: None }
 }

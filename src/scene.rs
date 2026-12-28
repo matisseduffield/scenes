@@ -2,8 +2,12 @@
 
 use crate::{
     dim::{Dusk, FADES},
+    disk,
+    ending::Timed,
     glow::Known,
-    places::Place,disk, switch::Before};
+    places::Place,
+    switch::Before,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -111,7 +115,7 @@ impl Clock {
         (self.day + 3).rem_euclid(7) as u8
     }
 
-    pub(crate) fn whole(self) -> i64 {
+    pub fn whole(self) -> i64 {
         self.day * 1440 + i64::from(self.minute)
     }
 }
@@ -123,6 +127,9 @@ pub struct At {
     pub minute: u16,
     /// A bit for each day, Monday being the first.
     pub days: u8,
+    /// When it's over again, in minutes since midnight. Without one the scene stays.
+    #[serde(default)]
+    pub until: Option<u16>,
 }
 
 impl At {
@@ -143,7 +150,11 @@ impl At {
     }
 
     pub fn says(self) -> String {
-        format!("{}:{:02}", self.minute / 60, self.minute % 60)
+        Self::words(self.minute)
+    }
+
+    pub fn words(minute: u16) -> String {
+        format!("{}:{:02}", minute / 60, minute % 60)
     }
 
     /// "22:30", "2230", "22" and "10:30 pm" are all fine.
@@ -290,6 +301,9 @@ impl Scene {
         self.out.truncate(100);
         self.keys = self.keys.filter(|k| k.fine());
         self.at = self.at.filter(|at| at.minute < 1440 && at.days & 0x7F != 0);
+        if let Some(at) = &mut self.at {
+            at.until = at.until.filter(|until| *until < 1440 && *until != at.minute);
+        }
     }
 }
 
@@ -492,6 +506,9 @@ pub struct Now {
     pub active: Option<String>,
     #[serde(default)]
     pub back: Option<Back>,
+    /// If it came at its time. Whatever someone does by hand ends that.
+    #[serde(default)]
+    pub timed: Option<Timed>,
 }
 
 impl Now {
@@ -501,7 +518,7 @@ impl Now {
 
     pub fn load(folder: &Path) -> Self {
         let Some(all) = open(&Self::file(folder)) else { return Self::default() };
-        Self { active: read(&all, "active"), back: read(&all, "back") }
+        Self { active: read(&all, "active"), back: read(&all, "back"), timed: read(&all, "timed") }
     }
 
     pub fn save(&self, folder: &Path) -> Result<(), String> {

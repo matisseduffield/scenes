@@ -106,8 +106,8 @@ pub struct Settings {
     choosing: Option<Choice>,
     /// Waiting for a scene's keys, with what was wrong with the last ones.
     recording: Option<String>,
-    /// The time while it's typed.
-    timing: Option<String>,
+    /// The time while it's typed, and whether that's the end.
+    timing: Option<(bool, String)>,
     search: String,
     naming: Option<Naming>,
     ghost: Option<Ghost>,
@@ -168,8 +168,8 @@ fn name_box() -> Id {
     Id::unique("name box")
 }
 
-fn time_box() -> Id {
-    Id::unique("time box")
+fn time_box(until: bool) -> Id {
+    Id::unique(("time box", until))
 }
 
 fn search_box() -> Id {
@@ -261,8 +261,8 @@ impl App {
             self.listen();
             return true;
         }
-        if settings.timing.take().is_some() {
-            forget_typing(&ctx, time_box());
+        if let Some((until, _)) = settings.timing.take() {
+            forget_typing(&ctx, time_box(until));
             return true;
         }
         if settings.desk.stop_typing(&ctx) {
@@ -640,11 +640,9 @@ impl App {
         self.keep_name();
         self.keep_dusk();
         let Some(settings) = &mut self.settings else { return };
-        let (Some(text), Section::Scene(id)) = (settings.timing.take(), settings.section.clone()) else { return };
-        forget_typing(&self.ctx, time_box());
-        if let Some(minute) = scene::At::read(&text) {
-            self.change(&id, |s| if let Some(at) = &mut s.at { at.minute = minute });
-        }
+        let (Some((until, text)), Section::Scene(id)) = (settings.timing.take(), settings.section.clone()) else { return };
+        forget_typing(&self.ctx, time_box(until));
+        self.timed(&id, until, &text);
     }
 
     fn sound_card(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
@@ -842,7 +840,7 @@ impl App {
         }
         let mut at = 3.0;
         if line(ui, row(at), Icon::Clock, VIOLET, "At a set time", End::Switch(scene.at.is_some()), true).clicked() {
-            self.change(&scene.id, |s| s.at = if s.at.is_some() { None } else { Some(scene::At { minute: 22 * 60, days: 0x7F }) });
+            self.change(&scene.id, |s| s.at = if s.at.is_some() { None } else { Some(scene::At { minute: 22 * 60, days: 0x7F, until: None }) });
             if let Some(settings) = &mut self.settings {
                 settings.timing = None;
                 settings.down = scene.at.is_none();
@@ -940,27 +938,107 @@ impl App {
         }
     }
 
-    /// The time in a box, and a round button for every day.
+    /// What was typed for one of the two times. What isn't a time leaves the old one.
+    fn timed(&mut self, id: &str, until: bool, text: &str) {
+        let (Some(minute), Some(at)) = (scene::At::read(text), self.kept.scene(id).and_then(|s| s.at)) else { return };
+        let to = if until { scene::At { until: at.until.map(|_| minute), ..at } } else { scene::At { minute, ..at } };
+        if to.until == Some(to.minute) {
+            self.say("Those are the same");
+        } else if to != at {
+            self.change(id, |s| s.at = Some(to));
+        }
+    }
+
+    /// One of the two times, in a box that's drawn already.
+    fn time_field(&mut self, ui: &mut egui::Ui, rect: Rect, ring: Rect, id: &str, until: bool, minute: u16) {
+        let ctx = ui.ctx().clone();
+        let Some(settings) = &mut self.settings else { return };
+        let mine = settings.timing.as_ref().filter(|(which, _)| *which == until).map(|(_, text)| text.clone());
+        let mut text = mine.clone().unwrap_or_else(|| scene::At::words(minute));
+        let answer = typing(ui, rect, time_box(until), &mut text, "22:00", medium(14.5), 8);
+        if answer.has_focus() || answer.changed() {
+            // From one straight to the other, the first one still counts.
+            let other = settings.timing.replace((until, text)).filter(|(which, _)| *which != until);
+            focused(ui.painter(), ring.expand(2.0), 11.0, &answer);
+            if let Some((which, text)) = other {
+                forget_typing(&ctx, time_box(which));
+                self.timed(id, which, &text);
+            }
+        } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            // That's for `step_back`, which throws away what was typed.
+        } else if mine.is_some() {
+            settings.timing = None;
+            forget_typing(&ctx, time_box(until));
+            self.timed(id, until, &text);
+        }
+    }
+
+    /// When it's over, or a button for that. The box grows out of the button.
+    fn end_field(&mut self, ui: &mut egui::Ui, left: Pos2, id: &str, when: scene::At) {
+        const ADD: f32 = 66.0;
+        const FULL: f32 = 92.0;
+        let ctx = ui.ctx().clone();
+        let there = motion::turn(&ctx, Id::unique(("end there", id)), when.until.is_some(), motion::QUICK);
+        let rect = Rect::from_min_size(left - vec2(0.0, 15.0), vec2(motion::near(&ctx, ADD + (FULL - ADD) * there), 30.0));
+        // On its way out it still shows the time that was there.
+        let last = Id::unique(("last end", id));
+        if let Some(until) = when.until {
+            ctx.data_mut(|d| d.insert_temp(last, until));
+        }
+        ui.painter().rect_filled(rect, round(9.0), white((16.0 * there) as u8));
+        if there < 1.0 {
+            // One goes before the other comes, or their words would lie over each other.
+            let inner = &fade(ui, (1.0 - 2.0 * there).max(0.0));
+            let add = Rect::from_min_size(rect.min, vec2(ADD, 30.0));
+            let answer = press(inner, add, Id::unique("add end"), "Add an end");
+            let lit = near(&ctx, &answer);
+            glow(inner.painter(), rect, 9.0, 16, lit);
+            dashed(inner.painter(), rect, 9.0, white((80.0 + 80.0 * lit) as u8));
+            let ink = QUIET.lerp_to_gamma(TEXT, lit);
+            draw(inner.painter(), rect.left_center() + vec2(17.0, 0.0), Icon::Plus, 13.0, 1.6, ink);
+            write(inner.painter(), rect.left_center() + vec2(28.0, 0.0), "End", medium(14.0), 34.0, ink);
+            focused(inner.painter(), rect.expand(2.0), 11.0, &answer);
+            if answer.clicked() && when.until.is_none() {
+                // As long as a night. It's only somewhere to start from.
+                self.change(id, |s| if let Some(at) = &mut s.at { at.until = Some((at.minute + 9 * 60) % 1440) });
+            }
+        }
+        if there > 0.0 {
+            let inner = &mut fade(ui, (2.0 * there - 1.0).max(0.0));
+            let Some(until) = when.until else {
+                let was = ctx.data(|d| d.get_temp::<u16>(last)).unwrap_or(0);
+                write(inner.painter(), rect.left_center() + vec2(12.0, 0.0), &scene::At::words(was), medium(14.5), 50.0, TEXT);
+                return;
+            };
+            let field = Rect::from_min_size(rect.min + vec2(12.0, 0.0), vec2(50.0, 30.0));
+            self.time_field(inner, field, rect, id, true, until);
+            let middle = pos2(rect.right() - 17.0, rect.center().y);
+            let answer = press(inner, Rect::from_center_size(middle, vec2(26.0, 30.0)), Id::unique("no end"), "No end");
+            let lit = near(&ctx, &answer);
+            inner.painter().circle_filled(middle, 9.0 * lit, white((26.0 * lit) as u8));
+            draw(inner.painter(), middle, Icon::Cross, 11.0, 1.5, QUIET.lerp_to_gamma(TEXT, lit));
+            focused(inner.painter(), Rect::from_center_size(middle, Vec2::splat(22.0)), 11.0, &answer);
+            if answer.clicked() {
+                if let Some(settings) = &mut self.settings
+                    && settings.timing.take_if(|(until, _)| *until).is_some()
+                {
+                    forget_typing(&ctx, time_box(true));
+                }
+                self.change(id, |s| if let Some(at) = &mut s.at { at.until = None });
+            }
+        }
+    }
+
+    /// The time in a box, when it's over again if it is, and a round button for every day.
     fn time_row(&mut self, ui: &mut egui::Ui, rect: Rect, id: &str, when: scene::At) {
         let ctx = ui.ctx().clone();
         let field = Rect::from_min_size(pos2(rect.left() + 51.0, rect.center().y - 15.0), vec2(74.0, 30.0));
         ui.painter().rect_filled(field, round(9.0), white(16));
-        let shown = when.says();
-        let Some(settings) = &mut self.settings else { return };
-        let mut text = settings.timing.clone().unwrap_or(shown);
-        let answer = typing(ui, field.shrink2(vec2(12.0, 0.0)), time_box(), &mut text, "22:00", medium(14.5), 8);
-        if answer.has_focus() || answer.changed() {
-            settings.timing = Some(text);
-            focused(ui.painter(), field.expand(2.0), 11.0, &answer);
-        } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            // That's for `step_back`, which throws away what was typed.
-        } else if let Some(text) = settings.timing.take() {
-            forget_typing(&ctx, time_box());
-            // What isn't a time leaves the old one.
-            if let Some(minute) = scene::At::read(&text) {
-                self.change(id, |s| s.at = s.at.map(|_| scene::At { minute, ..when }));
-            }
-        }
+        self.time_field(ui, field.shrink2(vec2(12.0, 0.0)), field, id, false, when.minute);
+        let middle = pos2(field.right() + 17.0, field.center().y);
+        paint::line(ui.painter(), &[middle - vec2(5.0, 0.0), middle + vec2(5.0, 0.0)], false, 1.4, QUIET);
+        paint::line(ui.painter(), &[middle + vec2(1.0, -4.0), middle + vec2(5.0, 0.0), middle + vec2(1.0, 4.0)], false, 1.4, QUIET);
+        self.end_field(ui, pos2(field.right() + 34.0, field.center().y), id, when);
         for (day, letter) in ["M", "T", "W", "T", "F", "S", "S"].into_iter().enumerate() {
             let middle = pos2(rect.right() - 13.0 - 14.0 - (6 - day) as f32 * 34.0, rect.center().y);
             let bit = 1u8 << day;
@@ -971,7 +1049,7 @@ impl App {
             write_mid(ui.painter(), middle, letter, bold(12.5), 20.0, QUIET.lerp_to_gamma(TEXT, on));
             // One day has to stay.
             if answer.clicked() && when.days ^ bit != 0 {
-                self.change(id, |s| s.at = s.at.map(|_| scene::At { days: when.days ^ bit, ..when }));
+                self.change(id, |s| if let Some(at) = &mut s.at { at.days ^= bit });
             }
         }
     }
