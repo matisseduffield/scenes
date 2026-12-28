@@ -33,3 +33,5 @@ Test with `cargo test --workspace --lib --bins --tests`. Plain `cargo test` also
     cargo build --release
 
 Pictures without a window: `SCENES_PICTURES=<folder> cargo test --offline --bin scenes -- --ignored pictures` (`SCENES_SCALE=1` for a screen at 100%).
+
+In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.

@@ -8,7 +8,7 @@
 - **By itself,** if you want: at a set time, with keys, or when an app starts.
 - **Screens too:** how bright each monitor is, dimming at night, and where windows go.
 
-<p align="center"><img src="docs/sound.webp" width="100%" align="top" alt="Sound and apps: What each scene plays through, opens and closes"><img src="docs/screens.webp" width="100%" align="top" alt="Screens: Brightness, and every window back in its place"></p>
+<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Scenes moving: from Work to Night in one click, and what each screen does"><img src="docs/sound.webp" width="100%" align="top" alt="Sound and apps: What each scene plays through, opens and closes"><img src="docs/screens.webp" width="100%" align="top" alt="Screens: Brightness, and every window back in its place"></p>
 
 Apps are asked to close, never forced.
 
