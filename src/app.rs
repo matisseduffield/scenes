@@ -3,7 +3,7 @@
 use eframe::egui::{self, Color32, Id, Key, Painter, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use popup::{
     look::{self, BLUE, QUIET, ROOM, TEXT, WIDTH, bold, medium, white},
-    motion, paint,
+    motion, notice, paint,
     platform::{self, Event, Window},
 };
 use scenes::{
@@ -49,12 +49,15 @@ mod desk_tests;
 
 use parts::*;
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SETTINGS: Vec2 = vec2(860.0, 580.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     Main,
     Menu,
+    /// What the new version brings.
+    News,
 }
 
 /// Where sound, screens and apps come from.
@@ -267,6 +270,9 @@ pub struct App {
     /// It's fading, and then it's hidden.
     leaving: Option<Instant>,
     size: Vec2,
+    updates: renew::Updates,
+    /// It has let go of the keys and the monitors for a new version that's starting.
+    lent: bool,
 }
 
 /// What it was started with.
@@ -357,6 +363,9 @@ impl App {
             (platform::data_folder(), Source::Real)
         };
         let mut app = Self::with(cc.egui_ctx.clone(), window, folder, source, events);
+        if !demo {
+            app.updates = notice::begin(&cc.egui_ctx, NAME, VERSION, &["scenes.json", "now.json", "night.json"]);
+        }
         if demo && sounds {
             (app.kept.sounds, app.kept.still) = (true, false);
         }
@@ -392,6 +401,8 @@ impl App {
 
     fn with(ctx: egui::Context, window: Window, folder: PathBuf, source: Source, events: mpsc::Receiver<Event>) -> Self {
         Self {
+            updates: notice::asleep(NAME, VERSION, &folder),
+            lent: false,
             ctx,
             window,
             kept: Kept::load(&folder),
@@ -496,7 +507,7 @@ impl App {
             self.gone();
         }
         self.take_news();
-        if self.run.is_none() && let Some((id, when)) = self.waiting.take() {
+        if self.run.is_none() && !self.lent && let Some((id, when)) = self.waiting.take() {
             self.came(&id, when);
         }
         while let Ok(found) = self.finder.1.try_recv() {
@@ -570,6 +581,10 @@ impl App {
     }
 
     fn keep(&mut self) {
+        // A new version that's starting has the files to itself.
+        if self.lent {
+            return;
+        }
         if let Err(why) = self.kept.save(&self.folder) {
             self.say(format!("Not saved. {why}"));
         }
@@ -580,6 +595,9 @@ impl App {
 
     /// Listens for the scenes' keys, and looks out for those that come by themselves.
     fn listen(&mut self) {
+        if self.lent {
+            return;
+        }
         let keys: Vec<(String, Keys)> = self.kept.scenes.iter().filter_map(|s| Some((s.id.clone(), s.keys?))).collect();
         let refused = self.set_keys(&keys.iter().map(|(_, keys)| *keys).collect::<Vec<_>>());
         self.keyed = keys.into_iter().map(|(id, _)| id).collect();
@@ -590,6 +608,9 @@ impl App {
 
     /// Tells the one who looks out for them which scenes come by themselves, and when the one that's on is over.
     fn watch(&mut self) {
+        if self.lent {
+            return;
+        }
         let source = &self.source;
         // A switch that's going on writes down its own.
         if self.run.is_none() && self.now.follow(&self.kept, || source.system().clock().whole()) {
@@ -643,7 +664,7 @@ impl App {
 
     fn came(&mut self, id: &str, when: Option<i64>) {
         // It's said only once, so it isn't lost.
-        if self.run.is_some() {
+        if self.run.is_some() || self.lent {
             self.waiting = Some((id.to_owned(), when));
             return;
         }
@@ -660,7 +681,7 @@ impl App {
 
     /// The scene that's on may be over. While something else is going on that waits, as it's said again after that.
     fn ended(&mut self, now: i64) {
-        if self.run.is_some() {
+        if self.run.is_some() || self.lent {
             return;
         }
         let Some(scene) = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).cloned() else { return };
@@ -700,7 +721,7 @@ impl App {
 
     /// Tells the one who looks after the monitors what's on and which scenes dim by themselves. While switching that's not known yet.
     fn tend(&mut self) {
-        if self.run.is_some() {
+        if self.run.is_some() || self.lent {
             return;
         }
         let (timers, active) = (self.kept.timers(), self.now.active.clone());
@@ -811,6 +832,9 @@ impl App {
     }
 
     fn keep_now(&mut self) {
+        if self.lent {
+            return;
+        }
         if let Err(why) = self.now.save(&self.folder) {
             self.say(format!("Not saved. {why}"));
         }
@@ -843,7 +867,7 @@ impl App {
     // ------------------------------------------------------------ switching
 
     fn start(&mut self, job: Job) {
-        if self.run.is_some() {
+        if self.run.is_some() || self.lent {
             return;
         }
         let id = match &job {
@@ -1029,6 +1053,50 @@ impl App {
         Some(scene.map_or_else(|| "Go back".into(), |scene| format!("Go back to {}", scene.name)))
     }
 
+    // ------------------------------------------------------------ a new version
+
+    /// Whether a new version can take over: not during a switch or while its apps are still coming up, as their windows are waited for,
+    /// nor while something's asked, typed or chosen that would be lost.
+    fn is_free(&self) -> bool {
+        let coming = self.ours.as_ref().is_some_and(|(apps, when)| !apps.is_empty() && when.elapsed() < Duration::from_secs(60));
+        let asks = self.question.is_some() || !self.still.is_empty() || self.waiting.is_some() || self.toast.as_ref().is_some_and(|toast| toast.undo.is_some());
+        self.run.is_none() && !coming && !asks && !self.settings.as_ref().is_some_and(settings::Settings::in_use)
+    }
+
+    /// The new version gets the keys, the scenes that come by themselves and the monitors, so this one lets go of them before it starts.
+    /// The day comes back first, as when it's quit: the new one dims again if it's still time to. If it didn't start, this one goes on.
+    fn lend(&mut self) {
+        let starts = match self.updates.stage() {
+            renew::Stage::Starting => true,
+            renew::Stage::Ready => self.lent || self.is_free(),
+            _ => false,
+        };
+        if starts == self.lent {
+            return;
+        }
+        if starts {
+            self.set_keys(&[]);
+            if let Some(watcher) = &self.watcher {
+                let _ = watcher.send(Watched::default());
+            }
+            self.bring_day();
+            self.keeper = None;
+        }
+        self.lent = starts;
+        if !starts {
+            // With what was changed in the meantime, if anything. It listens again as well.
+            self.keep();
+            self.keep_now();
+        }
+    }
+
+    /// Nothing would do that until the next start.
+    fn bring_day(&self) {
+        if self.night().is_none_or(|(owes, _)| owes) && let Some(keeper) = &self.keeper {
+            keeper.end(Duration::from_secs(1));
+        }
+    }
+
     // ------------------------------------------------------------ pictures
 
     /// The same, moving gently while `on`. At rest it's just that picture again, and nothing is drawn for it.
@@ -1107,13 +1175,19 @@ impl App {
 
     // ------------------------------------------------------------ a frame
 
-    fn draw(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        self.fetch_icons();
+    /// The bar and Alt + F4 can ask any window to close. That's for the window: the program goes on. Drawing may be held back, and
+    /// unanswered this would end it.
+    fn asked_to_close(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close();
         }
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        notice::drawn(&ctx);
+        self.fetch_icons();
         if self.settings.is_some() {
             self.draw_settings(ui);
             if self.settings.is_some() {
@@ -1125,7 +1199,7 @@ impl App {
         let whole = self.whole();
         let sheet = Rect::from_min_size(Pos2::ZERO, whole).shrink(ROOM);
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
@@ -1133,7 +1207,11 @@ impl App {
             self.had_focus = true;
             platform::has_focus();
         }
-        let mut gone = escape || beside || left && self.run.is_none();
+        let back = escape && self.page == Page::News;
+        if back {
+            self.page = Page::Main;
+        }
+        let mut gone = escape && !back || beside || left && self.run.is_none();
         if let Some(until) = self.linger.filter(|_| self.open && !focused && self.run.is_none()) {
             let rest = until.saturating_duration_since(Instant::now());
             gone |= rest.is_zero();
@@ -1155,11 +1233,20 @@ impl App {
             let sheet = sheet.translate(vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open) + 4.0 * (open - there))));
             ui.multiply_opacity(there);
             look::sheet(ui.painter(), sheet);
-            match self.page {
+            let page = self.page;
+            match page {
                 Page::Menu => self.menu(ui, sheet),
                 Page::Main => self.main(ui, sheet),
+                Page::News => {
+                    if !notice::page(ui, sheet, &self.updates, NAME, own_logo) {
+                        self.page = Page::Main;
+                    }
+                }
             }
             self.draw_toast(ui, sheet, false);
+            if page == Page::Main && self.settings.is_none() && notice::badge(ui, sheet, &self.updates) {
+                self.page = Page::News;
+            }
             if self.leaving.is_some() {
                 // Nothing on it can be pressed any more.
                 ui.interact(sheet, Id::unique("leaving"), Sense::click_and_drag());
@@ -1268,6 +1355,7 @@ impl App {
         // What was left out was there to be read. What's still open stays a question.
         self.skipped.clear();
         self.question = None;
+        self.updates.seen();
     }
 
     fn open_settings(&mut self, section: settings::Section) {
@@ -1288,10 +1376,7 @@ impl App {
     fn quit(&mut self) {
         self.keep_typed();
         self.window.hide();
-        // The day comes back first, as nothing would do that until the next start.
-        if self.night().is_none_or(|(owes, _)| owes) && let Some(keeper) = &self.keeper {
-            keeper.end(Duration::from_secs(1));
-        }
+        self.bring_day();
         platform::leave()
     }
 }
@@ -1305,6 +1390,21 @@ fn named(apps: &[scene::App]) -> String {
     }
 }
 
+/// Our own, made once for each size.
+fn own_logo(painter: &Painter, middle: Pos2, size: f32) {
+    let ctx = painter.ctx();
+    let across = (size * ctx.pixels_per_point()).round() as u32;
+    let id = Id::unique(("mark", across));
+    let mark = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("it's in the program").into_rgba8();
+        let small = image::imageops::resize(&premultiplied(icon), across, across, image::imageops::FilterType::CatmullRom);
+        let made = ctx.load_texture("mark", egui::ColorImage::from_rgba_premultiplied([across as usize; 2], small.as_raw()), egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, made.clone()));
+        made
+    });
+    cover(painter, Rect::from_center_size(middle, Vec2::splat(size)), round(0.0), &mark, Color32::WHITE);
+}
+
 /// So that see-through dots don't lend their colour to their neighbours when it's made smaller.
 fn premultiplied(mut picture: image::RgbaImage) -> image::RgbaImage {
     for dot in picture.pixels_mut() {
@@ -1316,11 +1416,14 @@ fn premultiplied(mut picture: image::RgbaImage) -> image::RgbaImage {
 impl eframe::App for App {
     /// Also runs while the popup is hidden.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        // Drawing may be held back, and unanswered this would end the app.
-        if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self.asked_to_close(ctx);
+        // A new version is taking over, and whatever comes in is for that one.
+        if platform::is_aside() {
+            return;
         }
         self.take_events();
+        self.lend();
+        notice::tend(&self.updates, NAME, self.lent);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

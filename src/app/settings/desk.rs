@@ -30,6 +30,11 @@ impl Part {
         (self.more, self.typing, self.dusk, self.sure, self.leaving) = (false, None, None, false, Vec::new());
     }
 
+    /// A time is being typed, or something is being asked.
+    pub fn in_use(&self) -> bool {
+        self.typing.is_some() || self.sure
+    }
+
     pub fn unsure(&mut self) -> bool {
         std::mem::take(&mut self.sure)
     }

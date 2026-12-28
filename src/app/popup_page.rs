@@ -29,7 +29,8 @@ impl App {
     /// The window's size, with room for the shadow.
     pub(super) fn whole(&self) -> Vec2 {
         let inside = match self.page {
-            Page::Menu => 3.0 * OPTION + 2.0 * MARGIN,
+            Page::Menu => (if notice::offer(&self.updates).is_some() { 4.0 } else { 3.0 }) * OPTION + 2.0 * MARGIN,
+            Page::News => notice::PAGE,
             Page::Main => Self::cards_high(self.kept.scenes.len().min(MANY)) + self.skipped.len() as f32 * (NOTE + GAP) + 2.0 * PAD,
         };
         vec2(WIDTH, inside) + Vec2::splat(2.0 * ROOM)
@@ -241,9 +242,12 @@ impl App {
     }
 
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
-        for (at, (icon, colour, words, on)) in [(Icon::Sliders, ORANGE, "Settings", None), (Icon::Windows, BLUE, "Start with Windows", Some(self.along)), (Icon::Power, RED, "Quit Scenes", None)].into_iter().enumerate() {
+        let offer = notice::offer(&self.updates);
+        let first = offer.iter().map(|words| (0, (Icon::Get, BLUE, words.as_str(), None)));
+        let rest = [(Icon::Sliders, ORANGE, "Settings", None), (Icon::Windows, BLUE, "Start with Windows", Some(self.along)), (Icon::Power, RED, "Quit Scenes", None)];
+        for (at, (what, (icon, colour, words, on))) in first.chain((1..).zip(rest)).enumerate() {
             let rect = Rect::from_min_size(sheet.min + vec2(MARGIN, MARGIN + at as f32 * OPTION), vec2(WIDTH - 2.0 * MARGIN, OPTION));
-            let answer = press(ui, rect, Id::unique(("choice", words)), words);
+            let answer = press(ui, rect, Id::unique(("choice", what)), words);
             glow(ui.painter(), rect, 10.0, 18, near(ui.ctx(), &answer));
             focused(ui.painter(), rect, 10.0, &answer);
             badge(ui.painter(), rect.left_center() + vec2(23.0, 0.0), icon, colour, 26.0);
@@ -252,12 +256,16 @@ impl App {
                 toggle(ui, rect.right_center() - vec2(27.0, 0.0), answer.id, on);
             }
             if answer.clicked() {
-                match at {
+                match what {
                     0 => {
+                        self.updates.get();
+                        self.page = Page::News;
+                    }
+                    1 => {
                         let scene = self.now.active.clone().filter(|id| self.kept.scene(id).is_some()).unwrap_or_else(|| self.kept.scenes[0].id.clone());
                         self.open_settings(settings::Section::Scene(scene));
                     }
-                    1 => self.flip_along(),
+                    2 => self.flip_along(),
                     _ => self.quit(),
                 }
             }

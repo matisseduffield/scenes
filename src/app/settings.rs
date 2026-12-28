@@ -185,6 +185,12 @@ impl Settings {
         self.recording.is_some()
     }
 
+    /// Something's being typed or chosen that isn't kept yet.
+    pub fn in_use(&self) -> bool {
+        let typing = self.timing.is_some() || self.naming.is_some() || self.desk.in_use();
+        typing || self.recording() || self.picking.is_some() || self.choosing.is_some() || self.sure
+    }
+
     /// Starts a page from its top.
     fn turn(&mut self, ctx: &egui::Context) {
         (self.scroll, self.sure) = (0.0, false);
@@ -398,9 +404,12 @@ impl App {
                 continue;
             }
             if row(painter, rect, Id::unique(("page", words)), words, now.as_ref() == Some(&section), TEXT).clicked() {
-                self.go_to(section);
+                self.go_to(section.clone());
             }
             badge(painter, rect.left_center() + vec2(24.0, 0.0), icon, colour, 22.0);
+            if section == Section::About {
+                notice::spot(painter, rect.right_center() - vec2(17.0, 0.0), motion::turn(&ctx, Id::unique("spot"), self.updates.dot(), motion::QUICK));
+            }
         }
         let rect = place(534.0);
         if row(painter, rect, Id::unique("quit"), "Quit", false, QUIET).clicked() {
@@ -1429,20 +1438,20 @@ impl App {
 
     fn about(&mut self, ui: &egui::Ui, room: Rect) {
         let painter = ui.painter();
-        let middle = pos2(room.center().x, 190.0);
-        let mark = painter.ctx().data(|d| d.get_temp::<TextureHandle>(Id::unique("mark"))).unwrap_or_else(|| {
-            let icon = image::load_from_memory(include_bytes!("../../assets/icon.png")).expect("it's in the program").into_rgba8();
-            let across = (88.0 * painter.ctx().pixels_per_point()).round() as u32;
-            let small = image::imageops::resize(&premultiplied(icon), across, across, image::imageops::FilterType::CatmullRom);
-            let made = painter.ctx().load_texture("mark", egui::ColorImage::from_rgba_premultiplied([across as usize; 2], small.as_raw()), egui::TextureOptions::LINEAR);
-            painter.ctx().data_mut(|d| d.insert_temp(Id::unique("mark"), made.clone()));
-            made
-        });
-        cover(painter, Rect::from_center_size(middle, Vec2::splat(88.0)), round(0.0), &mark, Color32::WHITE);
+        // The card for a new version comes between, and what's there stays together in the middle.
+        let card_there = motion::turn(ui.ctx(), Id::unique("news card"), notice::has_card(&self.updates), motion::SMOOTH);
+        let middle = pos2(room.center().x, 172.0 - motion::near(ui.ctx(), 57.0 * card_there));
+        own_logo(painter, middle, 88.0);
         write_mid(painter, middle + vec2(0.0, 74.0), NAME, bold(22.0), 200.0, TEXT);
-        let version = if self.real() { concat!("Version ", env!("CARGO_PKG_VERSION")) } else { concat!("Version ", env!("CARGO_PKG_VERSION"), ", demo") };
-        write_mid(painter, middle + vec2(0.0, 98.0), version, medium(13.0), 200.0, QUIET);
-        let rect = Rect::from_center_size(middle + vec2(0.0, 150.0), vec2(300.0, LINE));
+        let version = format!("Version {VERSION}{}", if self.real() { "" } else { ", demo" });
+        write_mid(painter, middle + vec2(0.0, 98.0), &version, medium(13.0), 200.0, QUIET);
+        let place = |down: f32, high: f32| Rect::from_min_size(pos2(room.center().x - 208.0, middle.y + down), vec2(416.0, high));
+        if notice::has_card(&self.updates) {
+            notice::card(&fade(ui, card_there), place(130.0, 104.0), &self.updates, NAME);
+        }
+        let below = 130.0 + motion::near(ui.ctx(), 114.0 * card_there);
+        notice::switch(ui, place(below, notice::SWITCH), &self.updates);
+        let rect = place(below + notice::SWITCH + 10.0, LINE);
         card(painter, rect);
         if line(ui, rect, Icon::Folder, BLUE, "Files", End::More, false).clicked() {
             platform::show_folder(&self.folder);

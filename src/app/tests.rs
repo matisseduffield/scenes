@@ -1162,3 +1162,176 @@ fn as_many_scenes_as_a_file_may_have_can_be_shown() {
     screen.settle();
     assert!(screen.has("Not during"));
 }
+
+fn popup_open() -> Screen {
+    let mut s = Screen::new(1.0);
+    s.open(false);
+    s
+}
+
+/// A new version, as if it had been found.
+pub fn found(s: &Screen, stage: renew::Stage) {
+    s.app.updates.pretend("9.8.7", &["Switches quicker", "Longer names"], stage);
+}
+
+#[test]
+fn a_new_version_is_told_about_on_the_corner() {
+    let mut s = popup_open();
+    let (words, size, rests) = (s.words().len(), s.size(), s.delay);
+    found(&s, renew::Stage::Found);
+    s.wait(0.5);
+    // Only the badge: the popup keeps its size and its words.
+    assert_eq!((s.words().len(), s.size()), (words, size));
+    assert!(!s.delay.is_zero(), "it rests: {:?}, before {rests:?}", s.delay);
+    // The half of it that's outside the popup counts as well, and doesn't close it.
+    let sheet = Rect::from_min_size(Pos2::ZERO, size).shrink(ROOM);
+    s.click(sheet.right_top() + vec2(2.0, -2.0));
+    s.wait(0.5);
+    assert_eq!(s.words(), ["Scenes 9.8.7", "Switches quicker", "Longer names", "Later", "Update"]);
+    s.press("Update");
+    assert_eq!(s.app.updates.stage(), renew::Stage::Getting(0));
+    for (stage, words) in [
+        (renew::Stage::Getting(62), &["Getting 9.8.7", "62%", "Stop"][..]),
+        (renew::Stage::Ready, &["Got 9.8.7", "Waits until it’s free", "Stop"]),
+        (renew::Stage::Starting, &["Starting 9.8.7", "One moment"]),
+        (renew::Stage::Trouble("It didn’t start. The old one is back".into()), &["Didn’t update", "It didn’t start. The old one is back", "Later", "Again"]),
+        (renew::Stage::Done, &["Scenes is up to date", "This is the new version", "OK"]),
+    ] {
+        found(&s, stage.clone());
+        s.wait(0.5);
+        assert_eq!(s.words(), words);
+        assert!(!s.delay.is_zero(), "{stage:?} wants another frame");
+        let sheet = Rect::from_min_size(Pos2::ZERO, s.size()).shrink(ROOM + 7.0);
+        assert!(s.texts.iter().all(|(_, rect)| sheet.contains_rect(*rect)), "{stage:?} sticks out");
+    }
+    // Once it's been read that it's up to date, that goes.
+    s.press("OK");
+    s.wait(0.5);
+    assert_ne!(s.app.updates.stage(), renew::Stage::Done);
+    assert_eq!((s.app.page, s.size()), (Page::Main, size));
+}
+
+/// The badge goes, and it can still be had from the menu and from the About page.
+#[test]
+fn later_leaves_it_one_press_away() {
+    let mut s = popup_open();
+    let size = s.size();
+    found(&s, renew::Stage::Found);
+    s.wait(0.5);
+    let sheet = Rect::from_min_size(Pos2::ZERO, size).shrink(ROOM);
+    s.click(sheet.right_top() + vec2(2.0, -2.0));
+    s.wait(0.5);
+    s.press("Later");
+    s.wait(0.5);
+    assert_eq!((s.app.updates.stage(), s.app.page, s.size()), (renew::Stage::Quiet, Page::Main, size));
+    assert!(!s.app.updates.dot());
+    let sheet = Rect::from_min_size(Pos2::ZERO, size).shrink(ROOM);
+    assert!(!notice::on_badge(&s.app.updates, sheet, sheet.right_top()));
+    s.open(true);
+    assert_eq!(s.words()[0], "Update to 9.8.7");
+    s.press("Update to 9.8.7");
+    s.wait(0.5);
+    assert_eq!((s.app.updates.stage(), s.app.page), (renew::Stage::Getting(0), Page::News));
+    // Stopped, it's as left alone as before.
+    s.press("Stop");
+    found(&s, renew::Stage::Quiet);
+    s.wait(0.5);
+    assert!(s.words().contains(&"Update") && s.words().contains(&"Later"));
+    s.settings(Section::About);
+    assert!(s.words().contains(&"Scenes 9.8.7") && s.words().contains(&"Update"), "{:?}", s.words());
+    // Escape goes back to the popup first.
+    s.app.close();
+    s.open(false);
+    s.app.page = Page::News;
+    s.wait(0.3);
+    s.key(Key::Escape);
+    assert_eq!(s.app.page, Page::Main);
+}
+
+/// The bar and Alt + F4 can ask for it, also when nothing is drawn.
+#[test]
+fn closing_a_window_leaves_scenes_running() {
+    let mut s = popup_open();
+    for big in [false, true] {
+        if big {
+            s.settings(Section::General);
+        }
+        let mut input = RawInput::default();
+        input.viewports.entry(input.viewport_id).or_default().events.push(egui::ViewportEvent::Close);
+        let out = s.ctx.clone().run_logic(&input, |ctx| s.app.asked_to_close(ctx));
+        assert!(out.viewport_commands.values().flatten().any(|command| *command == egui::ViewportCommand::CancelClose), "all of Scenes would end");
+        assert!(s.app.settings.is_none());
+    }
+}
+
+#[test]
+fn looking_for_versions_is_off_until_its_switched_on() {
+    let mut s = Screen::new(1.0);
+    s.settings(Section::About);
+    let said = s.app.folder.join("updates.json");
+    assert!(!s.app.updates.on() && !said.exists());
+    s.press("Tell me about new versions");
+    assert!(s.app.updates.on() && std::fs::read_to_string(&said).unwrap().contains("\"on\": true"));
+    found(&s, renew::Stage::Found);
+    s.wait(0.5);
+    assert!(s.words().contains(&"Longer names") && s.words().contains(&"Files"));
+    s.press("Tell me about new versions");
+    assert!(!s.app.updates.on());
+}
+
+/// Not in the middle of anything. It lets go of the keys, the scenes that come by themselves and the monitors before the new one starts,
+/// and takes them back if that one didn't.
+#[test]
+fn a_new_version_waits_and_gets_everything() {
+    let mut s = popup_open();
+    assert!(s.app.is_free());
+    s.hold("play", Step::Opening("Steam".into()));
+    found(&s, renew::Stage::Ready);
+    s.app.lend();
+    assert!(!s.app.is_free() && !s.app.lent, "it's switching");
+    s.app.run = None;
+    s.app.ours = Some((vec![scene::App::new("Steam", "steam.exe")], Instant::now()));
+    assert!(!s.app.is_free(), "its window has a place to go to");
+    s.app.ours = None;
+    s.settings(Screen::scene("play"));
+    assert!(s.app.is_free());
+    s.press("Advanced options");
+    s.press("Shortcut");
+    assert!(!s.app.is_free(), "keys are being chosen");
+    s.app.close();
+    s.open(false);
+
+    // Night dims, and keeps an eye on the clock.
+    s.app.kept.scenes[2].bright = Some(30);
+    s.app.kept.scenes[2].dusk = Some(scenes::dim::Dusk::default());
+    s.app.kept.scenes[2].at = Some(scene::At { minute: 22 * 60, days: 0b111_1111, until: None });
+    let days = s.pc.world().bright;
+    s.pc.change(|w| w.clock.minute = 21 * 60);
+    s.app.now.active = Some("night".into());
+    s.app.keep();
+    let owes = |s: &Screen| s.app.night().is_some_and(|(owes, _)| owes);
+    (0..200).take_while(|_| !owes(&s)).for_each(|_| std::thread::sleep(Duration::from_millis(10)));
+    assert!(owes(&s) && s.app.keeper.is_some());
+    let before = std::fs::read(Kept::file(&s.folder)).unwrap();
+    s.app.lend();
+    assert!(s.app.lent && s.app.keeper.is_none() && !owes(&s), "the day is back first");
+    assert_eq!(s.pc.world().bright, days);
+    // Whatever comes now is for the new one.
+    s.app.came("play", None);
+    s.app.switch_to("play");
+    assert!(s.app.run.is_none() && s.app.waiting.is_some());
+    s.app.kept.scenes[0].name = "Games".into();
+    s.app.kept.scenes[0].at = Some(scene::At { minute: 60, days: 0b111_1111, until: None });
+    s.app.keep();
+    assert_eq!(std::fs::read(Kept::file(&s.folder)).unwrap(), before, "the files are the new one's");
+    found(&s, renew::Stage::Starting);
+    s.app.lend();
+    assert!(s.app.lent);
+    found(&s, renew::Stage::Trouble("It didn’t start. The old one is back".into()));
+    s.app.lend();
+    assert!(!s.app.lent && s.app.keeper.is_some());
+    assert_eq!(Kept::load(&s.folder).scenes[0].name, "Games");
+    // What came in the meantime comes now.
+    s.settle();
+    assert_eq!(s.app.now.active.as_deref(), Some("play"));
+}

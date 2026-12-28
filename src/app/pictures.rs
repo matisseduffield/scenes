@@ -272,6 +272,30 @@ fn pictures() {
         });
         s.spawn(|| {
             let mut screen = Screen::new(scale);
+            screen.open(false);
+            for (name, stage) in [("found", renew::Stage::Found), ("getting", renew::Stage::Getting(62)), ("trouble", renew::Stage::Trouble("No internet".into())), ("done", renew::Stage::Done)] {
+                super::tests::found(&screen, stage);
+                for page in [Page::Main, Page::News] {
+                    screen.app.page = page;
+                    screen.wait(0.6);
+                    save(&format!("update {name} {page:?}"), &screen);
+                }
+            }
+            super::tests::found(&screen, renew::Stage::Found);
+            screen.app.updates.not_now();
+            screen.open(true);
+            save("update menu", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = Screen::new(scale);
+            screen.settings(Section::About);
+            save("update off", &screen);
+            super::tests::found(&screen, renew::Stage::Found);
+            screen.wait(0.6);
+            save("update about", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = Screen::new(scale);
             screen.settings(scene("work"));
             save("d1 work", &screen);
             screen.press_first("Add");
