@@ -188,7 +188,7 @@ pub(crate) fn class(window: HWND) -> String {
 }
 
 /// A Store app's window belongs to Windows, with the app's own inside.
-fn owner(window: HWND) -> u32 {
+pub(crate) fn owner(window: HWND) -> u32 {
     let mut process = 0;
     unsafe {
         GetWindowThreadProcessId(window, &mut process);

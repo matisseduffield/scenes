@@ -170,6 +170,12 @@ fn pictures() {
             screen.settle();
             save("a7 no details", &screen);
             screen.app.kept.details = true;
+            let now = std::mem::take(&mut screen.app.now);
+            screen.app.now.back = now.back.clone();
+            screen.app.skipped = vec!["No headset found".into(), "A monitor isn’t on, so its windows went to the main one".into()];
+            screen.settle();
+            save("a8 no scene on", &screen);
+            (screen.app.now, screen.app.skipped) = (now, Vec::new());
             screen.app.switch_to("work");
             screen.settle();
             let since = screen.pc.world().clock.whole();

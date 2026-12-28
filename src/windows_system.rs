@@ -4,8 +4,8 @@
 use crate::{
     cues::Cue,
     icon,
-    scene::{App, Clock},
-    windows_desk::{class, each_monitor, is_called},
+    scene::{App, Clock, own_file},
+    windows_desk::{class, each_monitor, is_called, owner},
     system::{Done, Kind, Layout, Output, Sound, System, Trouble},
 };
 use std::{ffi::c_void, os::windows::process::CommandExt, path::PathBuf, ptr, sync::Mutex, time::Duration};
@@ -14,7 +14,7 @@ use windows::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::PROPERTYKEY,
         Media::Audio::{Endpoints::*, *},
-        Storage::EnhancedStorage::PKEY_Link_TargetParsingPath,
+        Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath},
         System::Com::*,
         UI::Shell::{BHID_EnumItems, Common::COMDLG_FILTERSPEC, FOLDERID_AppsFolder, FileOpenDialog, FileSaveDialog, IEnumShellItems, IFileDialog, IShellItem, IShellItem2, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING},
     },
@@ -28,7 +28,7 @@ use windows_sys::Win32::{
     System::{Diagnostics::ToolHelp::*, SystemInformation::GetLocalTime, Threading::*},
     UI::{
         Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
-        WindowsAndMessaging::{EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_SHOWNORMAL, WM_CLOSE},
+        WindowsAndMessaging::{EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_SHOWNORMAL, WM_CLOSE, WS_EX_TOOLWINDOW},
     },
 };
 
@@ -164,21 +164,25 @@ pub(crate) fn is_windows_own(class: &str) -> bool {
     matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
+/// The inside of a Store app stands on its own only while nobody sees it.
+fn unseen(class: &str) -> bool {
+    is_windows_own(class) || class == "Windows.UI.Core.CoreWindow"
+}
+
 /// The windows someone can see that belong to these, but not those that hang on another window.
 fn windows_of(processes: &[u32]) -> Vec<isize> {
     unsafe extern "system" fn add(window: HWND, all: LPARAM) -> i32 {
         unsafe {
-            let mut owner = 0;
-            GetWindowThreadProcessId(window, &mut owner);
-            if IsWindowVisible(window) != 0 && GetWindow(window, GW_OWNER).is_null() {
-                (*(all as *mut Vec<(isize, u32)>)).push((window as isize, owner));
+            let tool = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0;
+            if IsWindowVisible(window) != 0 && GetWindow(window, GW_OWNER).is_null() && !tool {
+                (*(all as *mut Vec<(isize, u32)>)).push((window as isize, owner(window)));
             }
         }
         1
     }
     let mut all: Vec<(isize, u32)> = Vec::new();
     unsafe { EnumWindows(Some(add), (&raw mut all) as LPARAM) };
-    all.into_iter().filter(|(window, owner)| processes.contains(owner) && !is_windows_own(&class(*window as HWND))).map(|(window, _)| window).collect()
+    all.into_iter().filter(|(window, owner)| processes.contains(owner) && !unseen(&class(*window as HWND))).map(|(window, _)| window).collect()
 }
 
 type Paths = Vec<DISPLAYCONFIG_PATH_INFO>;
@@ -204,6 +208,8 @@ pub(crate) fn displays(which: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<(Paths, Mode
     None
 }
 
+/// Windows isn't told to remember it (SDC_SAVE_TO_DATABASE), so that a restart always brings back the screens there were, whatever
+/// went wrong here.
 fn apply(paths: &Paths, modes: &Modes) -> Done {
     let flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
     let done = unsafe { SetDisplayConfig(paths.len() as u32, paths.as_ptr(), modes.len() as u32, modes.as_ptr(), flags) };
@@ -322,7 +328,8 @@ impl Pc {
                 // Asking every process where it lives takes a moment, and most have another name.
                 all.iter().filter(|p| app.exe.is_empty() || p.exe == app.exe).filter(|p| from_store(id, &path_of(p.id))).map(|p| p.id).collect()
             }
-            _ => all.iter().filter(|p| !found.exe.is_empty() && p.exe == found.exe).map(|p| p.id).collect(),
+            // The list may know it by another file, such as one that only starts it.
+            _ => all.iter().filter(|p| !p.exe.is_empty() && (p.exe == app.exe || p.exe == found.exe)).map(|p| p.id).collect(),
         }
     }
 }
@@ -389,7 +396,8 @@ fn start_menu() -> windows_core::Result<Vec<Listed>> {
             let [Some(item)] = one else { break };
             let (Ok(name), Ok(id)) = (item.GetDisplayName(SIGDN_NORMALDISPLAY).map(text), item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING).map(text)) else { continue };
             let path = item.cast::<IShellItem2>().and_then(|item| item.GetString(&PKEY_Link_TargetParsingPath)).ok().map(text).filter(|path| !path.is_empty());
-            if let Some(app) = worth_listing(&name, &id, path.as_deref())
+            let args = item.cast::<IShellItem2>().and_then(|item| item.GetString(&PKEY_Link_Arguments)).ok().map(text);
+            if let Some(app) = worth_listing(&name, &id, path.as_deref(), args.as_deref())
                 && !all.iter().any(|l| l.app.name == app.name)
             {
                 all.push(Listed { app, path: path.map(PathBuf::from) });
@@ -401,7 +409,7 @@ fn start_menu() -> windows_core::Result<Vec<Listed>> {
 }
 
 /// The Start menu also has web pages, manuals and ways to remove things.
-pub fn worth_listing(name: &str, id: &str, path: Option<&str>) -> Option<App> {
+pub fn worth_listing(name: &str, id: &str, path: Option<&str>, args: Option<&str>) -> Option<App> {
     let low = name.to_lowercase();
     let file = path.map(|path| path.rsplit('\\').next().unwrap_or(path).to_lowercase());
     let program = match &file {
@@ -412,7 +420,7 @@ pub fn worth_listing(name: &str, id: &str, path: Option<&str>) -> Option<App> {
         return None;
     }
     let name = if low == "google chrome" { "Chrome" } else { name };
-    Some(App { name: name.to_owned(), exe: file.unwrap_or_default(), id: Some(id.to_owned()) })
+    Some(App { name: name.to_owned(), exe: file.map(|file| own_file(&file, id, args)).unwrap_or_default(), id: Some(id.to_owned()) })
 }
 
 impl System for Pc {
@@ -437,6 +445,10 @@ impl System for Pc {
     fn set_volume(&mut self, output: &str, to: u8) -> Done {
         let volume = self.loudness(output).ok_or(Trouble::Missing)?;
         unsafe { volume.SetMasterVolumeLevelScalar(f32::from(to.min(100)) / 100.0, ptr::null()) }.map_err(failed)
+    }
+
+    fn muted(&mut self, output: &str) -> bool {
+        self.loudness(output).and_then(|volume| unsafe { volume.GetMute() }.ok()).is_some_and(|muted| muted.as_bool())
     }
 
     fn mics(&mut self) -> Vec<Output> {
@@ -522,6 +534,21 @@ impl System for Pc {
 
     fn running(&mut self, app: &App) -> bool {
         !self.processes_of(app).is_empty()
+    }
+
+    fn shows(&mut self, app: &App) -> bool {
+        let mut its = self.processes_of(app);
+        if app.exe == "steam.exe" && !its.is_empty() {
+            // Its windows belong to a helper.
+            its.extend(processes().iter().filter(|p| p.exe == "steamwebhelper.exe").map(|p| p.id));
+        }
+        !its.is_empty() && !windows_of(&its).is_empty()
+    }
+
+    fn file(&mut self, app: &App) -> Option<String> {
+        let its = self.processes_of(app);
+        let whose = owner(*windows_of(&its).first()? as HWND);
+        processes().into_iter().find(|p| p.id == whose).map(|p| p.exe)
     }
 
     fn open(&mut self, app: &App) -> Done {
@@ -631,11 +658,21 @@ mod tests {
 
     #[test]
     fn the_list_has_programs_only() {
-        assert_eq!(worth_listing("Google Chrome", "Chrome", Some(r"C:\Google\chrome.exe")).unwrap(), App { name: "Chrome".into(), exe: "chrome.exe".into(), id: Some("Chrome".into()) });
-        assert!(worth_listing("Steam Support Center", "http://support.example/", Some("http://support.example/")).is_none());
-        assert!(worth_listing("Uninstall Thing", "x", Some(r"C:\Thing\unins000.exe")).is_none());
-        assert!(worth_listing("Claude", "Claude_pzs8sxrjxfjjc!Claude", None).is_some());
-        assert!(worth_listing("Notes", "notes", Some(r"C:\notes.pdf")).is_none());
+        assert_eq!(worth_listing("Google Chrome", "Chrome", Some(r"C:\Google\chrome.exe"), None).unwrap(), App { name: "Chrome".into(), exe: "chrome.exe".into(), id: Some("Chrome".into()) });
+        assert!(worth_listing("Steam Support Center", "http://support.example/", Some("http://support.example/"), None).is_none());
+        assert!(worth_listing("Uninstall Thing", "x", Some(r"C:\Thing\unins000.exe"), None).is_none());
+        assert!(worth_listing("Claude", "Claude_pzs8sxrjxfjjc!Claude", None, None).is_some());
+        assert!(worth_listing("Notes", "notes", Some(r"C:\notes.pdf"), None).is_none());
+    }
+
+    #[test]
+    fn an_app_started_by_its_updater_is_known_by_its_own_file() {
+        let update = Some(r"C:\Users\x\AppData\Local\Discord\Update.exe");
+        assert_eq!(worth_listing("Discord", "com.squirrel.Discord.Discord", update, None).unwrap().exe, "discord.exe");
+        assert_eq!(worth_listing("Discord", "Discord", update, Some("--processStart Discord.exe")).unwrap().exe, "discord.exe");
+        assert_eq!(worth_listing("Two Words", "x", update, Some("--processStart \"Two Words.exe\" --process-start-args \"--quiet\"")).unwrap().exe, "two words.exe");
+        assert_eq!(worth_listing("Updates", "x", update, None).unwrap().exe, "", "it could be anyone's");
+        assert_eq!(worth_listing("Battle.net", "x", Some(r"C:\Battle.net\Battle.net Launcher.exe"), None).unwrap().exe, "battle.net.exe");
     }
 
     #[test]

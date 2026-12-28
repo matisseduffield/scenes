@@ -217,10 +217,10 @@ struct Seen {
     new: bool,
 }
 
-/// Puts windows in their places. `fresh` are apps that were just opened, whose windows may still have to come. It ends when all is
-/// done, after `long`, or as soon as `go` says no. Gives back what didn't work.
+/// Puts windows in their places. `fresh` are apps that were just opened, whose windows may still have to come, and with any of those
+/// it's only about them. It ends when all is done, after `long`, or as soon as `go` says no. Gives back what didn't work.
 pub fn put(system: &mut dyn System, places: &[Place], fresh: &[App], apps: &[App], long: Duration, go: &dyn Fn() -> bool) -> Vec<String> {
-    let is_fresh = |place: &Place| fresh.iter().any(|app| app.exe == place.exe);
+    let mut fresh = fresh.to_vec();
     let mut given: Vec<Option<isize>> = vec![None; places.len()];
     let mut seen: HashMap<isize, Seen> = HashMap::new();
     let mut done: Vec<bool> = vec![false; places.len()];
@@ -233,6 +233,12 @@ pub fn put(system: &mut dyn System, places: &[Place], fresh: &[App], apps: &[App
         }
         let (desks, windows) = (system.desks(), system.windows());
         let Some(main) = desks.iter().find(|d| d.main).or(desks.first()) else { return notes };
+        for app in fresh.iter_mut().filter(|app| app.exe.is_empty()) {
+            let Some(exe) = system.file(app) else { continue };
+            places.iter().zip(&mut done).filter(|(place, _)| place.exe == exe).for_each(|(_, done)| *done = false);
+            app.exe = exe;
+        }
+        let is_fresh = |place: &Place| fresh.iter().any(|app| app.exe == place.exe);
         for open in &windows {
             let one = seen.entry(open.window).or_insert_with(|| Seen { new: !first || fresh.iter().any(|app| app.exe == open.exe), ..Default::default() });
             one.still = if one.at == open.area { one.still + 1 } else { 0 };
@@ -263,6 +269,10 @@ pub fn put(system: &mut dyn System, places: &[Place], fresh: &[App], apps: &[App
         }
 
         for (at, place) in places.iter().enumerate() {
+            if !fresh.is_empty() && !is_fresh(place) {
+                done[at] = true;
+                continue;
+            }
             let Some(open) = given[at].and_then(|window| windows.iter().find(|w| w.window == window)) else {
                 // An app that isn't open has nothing to put anywhere.
                 done[at] = !is_fresh(place);
@@ -302,7 +312,7 @@ pub fn put(system: &mut dyn System, places: &[Place], fresh: &[App], apps: &[App
                 system.put(open, to, place.big);
             }
         }
-        if done.iter().all(|d| *d) {
+        if done.iter().all(|d| *d) && fresh.iter().all(|app| !app.exe.is_empty()) {
             return notes;
         }
         if waited >= long {

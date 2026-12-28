@@ -461,7 +461,7 @@ fn a_message_covers_nothing_in_the_settings() {
         for undo in [false, true] {
             let words = "Screens copied from Work";
             let since = Instant::now() - Duration::from_millis(500);
-            screen.app.toast = Some(Toast { since, undo: undo.then(|| Undo::All(screen.app.kept.scenes.clone(), screen.app.now.clone())), ..Toast::new(words) });
+            screen.app.toast = Some(Toast { since, undo: undo.then(|| Undo::All(Box::new(Gone { was: screen.app.kept.scenes.clone(), now: screen.app.now.clone(), left: screen.app.kept.scenes.clone(), others: true }))), ..Toast::new(words) });
             screen.frame(Vec::new());
             let own = ["Undo", words].map(|own| screen.texts.iter().rfind(|(t, _)| t == own).map(|(_, place)| place.expand2(vec2(15.0, 8.5))));
             let under: Vec<_> = screen.texts.iter().filter(|(t, place)| t != words && t != "Undo" && own.iter().flatten().any(|own| place.intersects(*own))).collect();

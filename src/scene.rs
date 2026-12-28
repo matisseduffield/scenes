@@ -62,6 +62,22 @@ impl App {
     }
 }
 
+/// Some apps, such as Discord, are started by their updater or a launcher. This is the file of the app itself, or nothing if that's
+/// not known. `file` is in small letters, `id` is Windows' own name for it, and `args` is what the updater is told.
+pub fn own_file(file: &str, id: &str, args: Option<&str>) -> String {
+    match file {
+        "battle.net launcher.exe" => return "battle.net.exe".into(),
+        "update.exe" => {}
+        _ => return file.into(),
+    }
+    let told = args.and_then(|args| args.split_once("--processStart")).map(|(_, rest)| rest.trim_start_matches([' ', '=']));
+    let told = told.and_then(|rest| if let Some(rest) = rest.strip_prefix('"') { rest.split('"').next() } else { rest.split(' ').next() });
+    let told = told.map(str::to_lowercase).filter(|exe| exe.ends_with(".exe"));
+    // "com.squirrel.Discord.Discord", with the file last.
+    let named = || Some(id.to_lowercase().strip_prefix("com.squirrel.")?.rsplit_once('.')?.1.to_owned() + ".exe");
+    told.or_else(named).unwrap_or_default()
+}
+
 /// Keys that switch to a scene from anywhere, in Windows' own numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Keys {
@@ -138,13 +154,13 @@ impl At {
 
     /// Whether the moment has come since it was last looked at.
     pub fn due(self, last: Clock, now: Clock) -> bool {
-        self.came(last, now).is_some()
+        self.came(last, now, 0).is_some()
     }
 
-    /// When that was.
-    pub(crate) fn came(self, last: Clock, now: Clock) -> Option<i64> {
+    /// When that was. The clock was put forward by so many minutes in between, and those don't make it late.
+    pub(crate) fn came(self, last: Clock, now: Clock, forward: i64) -> Option<i64> {
         [now.day - 1, now.day].into_iter().map(|day| Clock { day, minute: self.minute }).find_map(|moment| {
-            let come = self.days & 1 << moment.weekday() != 0 && last.whole() < moment.whole() && moment.whole() <= now.whole() && now.whole() - moment.whole() <= Self::LATE;
+            let come = self.days & 1 << moment.weekday() != 0 && last.whole() < moment.whole() && moment.whole() <= now.whole() && now.whole() - moment.whole() <= Self::LATE + forward;
             come.then(|| moment.whole())
         })
     }
@@ -291,6 +307,10 @@ impl Scene {
     }
 
     fn within_reason(&mut self) {
+        // Versions before this one took an app's updater for the app.
+        for app in self.opens.iter_mut().chain(&mut self.closes).chain(&mut self.starts) {
+            app.exe = own_file(&app.exe, app.id.as_deref().unwrap_or_default(), None);
+        }
         self.volume = self.volume.min(100);
         self.bright = self.bright.map(|b| b.min(100));
         self.levels.iter_mut().for_each(|(_, to)| *to = (*to).min(100));
@@ -376,22 +396,15 @@ fn read<T: serde::de::DeserializeOwned>(all: &Value, name: &str) -> Option<T> {
 }
 
 /// The file's contents, or None if there's no such file. One that can't be read is put aside under another name first, as it would
-/// otherwise be written over, and so would one that's only busy for a moment.
+/// otherwise be written over. So would one that something else holds on to, which `disk` sees to.
 fn open(path: &Path) -> Option<Value> {
-    let bytes = disk::patiently(|| std::fs::read(path)).ok()?;
+    let bytes = disk::read(path)?;
     match serde_json::from_slice(&bytes) {
         Ok(all) => Some(all),
         Err(_) => {
-            put_aside(path);
+            let _ = disk::put_aside(path);
             None
         }
-    }
-}
-
-fn put_aside(path: &Path) {
-    let free = (1..100).map(|n| path.with_extension(format!("unreadable-{n}.json"))).find(|to| !to.exists());
-    if let Some(to) = free {
-        let _ = std::fs::copy(path, to);
     }
 }
 
@@ -409,7 +422,7 @@ impl Kept {
             let good: Vec<Scene> = list.iter().filter_map(|one| serde_json::from_value(one.clone()).ok()).collect();
             // A later version may know scenes that this one doesn't.
             if good.len() < list.len() {
-                put_aside(&path);
+                let _ = disk::put_aside(&path);
             }
             good
         });

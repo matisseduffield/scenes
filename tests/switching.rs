@@ -85,7 +85,7 @@ fn back_says_so_when_an_output_or_a_screen_has_gone() {
         w.connected = 1;
     });
     let out = switch::back(&mut pc, &before, &mut |_| {});
-    assert_eq!(out.skipped, ["The old sound output isn’t there", "No second screen found"]);
+    assert_eq!(out.skipped, ["No second screen found", "The old sound output isn’t there"]);
     assert_eq!(pc.world().volumes[1], ("game".into(), 55), "what can go back does");
 }
 
@@ -320,7 +320,7 @@ fn every_new_option_is_kept() {
 fn microphone_and_brightness_change_and_go_back() {
     let mut pc = Pretend::default();
     let mut kept = Kept::default();
-    (kept.scenes[2].mic, kept.scenes[2].bright) = (Some("boom".into()), Some(20));
+    (kept.scenes[2].mic, kept.scenes[2].bright, kept.scenes[2].screens) = (Some("boom".into()), Some(20), Screens::Both);
     let was = pc.world();
     // The first screen that comes on isn't listening yet.
     pc.change(|w| w.deaf = 1);
@@ -394,7 +394,7 @@ fn a_time_comes_once_on_its_days_and_never_late() {
 fn a_scene_comes_when_its_app_starts_but_not_if_it_was_open() {
     let mut pc = Pretend::default();
     let mut scene = Scene::new("film", "Film", Look::Dawn);
-    let watched = |scene: &Scene| Watched { scenes: vec![scene.clone()], end: None };
+    let watched = |scene: &Scene| Watched { scenes: vec![scene.clone()], ..Default::default() };
     assert_eq!(watched(&scene).rest(), None, "nothing wakes up for nothing");
     scene.starts = Some(App::new("Netflix", "netflix.exe"));
     let scenes = watched(&scene);
@@ -474,7 +474,7 @@ fn of_two_times_that_have_come_the_later_one_counts() {
     let at = |id: &str, minute| Scene { at: Some(At { minute, days: 0x7F, until: None }), ..Scene::new(id, id, Look::Dawn) };
     // Asleep from ten to four past, in either order.
     for scenes in [[at("ten", 1320), at("later", 1323)], [at("later", 1323), at("ten", 1320)]] {
-        let scenes = Watched { scenes: scenes.to_vec(), end: None };
+        let scenes = Watched { scenes: scenes.to_vec(), ..Default::default() };
         let mut watcher = Watcher::default();
         pc.change(|w| w.clock.minute = 1310);
         assert_eq!(watcher.look(&mut pc, &scenes), None);
@@ -486,7 +486,7 @@ fn of_two_times_that_have_come_the_later_one_counts() {
 #[test]
 fn a_time_does_not_come_twice_when_the_clock_goes_back() {
     let mut pc = Pretend::default();
-    let scenes = Watched { scenes: vec![Scene { at: Some(At { minute: 150, days: 0x7F, until: None }), ..Scene::new("film", "Film", Look::Dawn) }], end: None };
+    let scenes = Watched { scenes: vec![Scene { at: Some(At { minute: 150, days: 0x7F, until: None }), ..Scene::new("film", "Film", Look::Dawn) }], ..Default::default() };
     let mut watcher = Watcher::default();
     let mut came = |day: i64, minute: u16| {
         pc.change(|w| w.clock = Clock { day: 20_000 + day, minute });
@@ -535,4 +535,171 @@ fn a_screen_that_has_just_come_on_gets_its_brightness_once_it_answers() {
     let mut pc = Pretend::new(World { locked: vec!["two".into()], ..Default::default() });
     go(&mut pc, &kept, "play");
     assert_eq!(pc.world().waited, Duration::ZERO);
+}
+
+/// Discord starts by way of its updater, and versions before this one took that for the app.
+#[test]
+fn an_app_saved_as_its_updater_gets_its_own_file() {
+    let folder = folder("updater");
+    let discord = App { name: "Discord".into(), exe: "update.exe".into(), id: Some("com.squirrel.Discord.Discord".into()) };
+    let mut kept = Kept::default();
+    kept.scenes[0].opens = vec![discord.clone()];
+    kept.scenes[1].closes = vec![discord.clone()];
+    kept.scenes[2].starts = Some(discord);
+    kept.save(&folder).unwrap();
+    let read = Kept::load(&folder).scenes;
+    assert_eq!((&*read[0].opens[0].exe, &*read[1].closes[0].exe, &*read[2].starts.as_ref().unwrap().exe), ("discord.exe", "discord.exe", "discord.exe"));
+}
+
+#[test]
+fn an_app_in_the_tray_is_opened_and_not_waited_for() {
+    let mut pc = Pretend::new(World { open: vec!["Discord".into(), "Steam".into()], tray: vec!["Discord".into(), "Steam".into()], ..Default::default() });
+    let kept = Kept::default();
+    // Steam is told to stop in its own way, wherever it is.
+    assert_eq!(switch::open_ones(&mut pc, &kept.scenes[2].closes).iter().map(|a| &*a.name).collect::<Vec<_>>(), ["Steam"]);
+    assert_eq!(go(&mut pc, &kept, "night").0.still, []);
+    assert!(!pc.world().log.contains(&"ask Discord".into()) && pc.world().waited <= Duration::from_secs(1));
+    // Its window comes back, as with a click in the Start menu.
+    go(&mut pc, &kept, "play");
+    assert!(pc.world().log.contains(&"open Discord".into()) && pc.world().tray.is_empty());
+}
+
+#[test]
+fn an_app_whose_cross_only_hides_it_is_closed_once_its_window_is_gone() {
+    let mut pc = Pretend::new(World { open: vec!["Discord".into()], hides: vec!["Discord".into()], ..Default::default() });
+    let (out, ..) = go(&mut pc, &Kept::default(), "night");
+    assert_eq!(out.still, []);
+    assert!(pc.world().open.contains(&"Discord".into()) && pc.world().waited <= Duration::from_secs(1));
+}
+
+#[test]
+fn going_back_is_not_loud_for_a_moment() {
+    let volumes = vec![("game".into(), 90), ("screen".into(), 30)];
+    let mut pc = Pretend::new(World { sound: Sound { main: "screen".into(), calls: "screen".into() }, volumes: volumes.clone(), ..Default::default() });
+    let (_, before, _) = go(&mut pc, &Kept::default(), "night");
+    pc.change(|w| w.log.clear());
+    switch::back(&mut pc, &before, &mut |_| {});
+    let sound: Vec<String> = pc.world().log.into_iter().filter(|l| !l.starts_with("layout")).collect();
+    assert_eq!(sound, ["volume screen 30", "sound screen", "volume game 90"]);
+    assert_eq!(pc.world().volumes, volumes);
+}
+
+/// The speakers of a monitor are only there while it's on, and take a moment after that.
+#[test]
+fn the_sound_of_a_screen_that_comes_on_is_waited_for() {
+    let kept = Kept::default();
+    let far = Some(("screen".to_owned(), 3));
+    let mut pc = Pretend::new(World { on: 1, far: far.clone(), ..Default::default() });
+    let (out, before, _) = go(&mut pc, &kept, "work");
+    assert_eq!((out.skipped, pc.world().sound.main.as_str(), pc.world().on), (vec![], "screen", 2));
+    assert_eq!(before.volumes, [("ear".into(), 66), ("screen".into(), 30)], "how loud it was is known before that changes");
+    // And on the way back, when it was the one that played.
+    pc.change(|w| w.volumes[2].1 = 35);
+    let (_, before, _) = go(&mut pc, &kept, "night");
+    pc.change(|w| w.far = far);
+    pc.change(|w| w.volumes[2].1 = 99);
+    assert_eq!(switch::back(&mut pc, &before, &mut |_| {}).skipped, Vec::<String>::new());
+    assert_eq!((pc.world().sound.main.as_str(), pc.world().volumes[2].1), ("screen", 35));
+    // One that isn't there either way isn't waited for each time.
+    let mut pc = Pretend::new(World { outputs: Vec::new(), ..Default::default() });
+    assert_eq!((go(&mut pc, &kept, "work").0.skipped.len(), pc.world().waited), (1, Duration::ZERO));
+}
+
+/// Most take some seconds before they listen.
+#[test]
+fn a_screen_that_wakes_slowly_is_waited_for_and_one_that_was_off_is_no_complaint() {
+    let mut kept = Kept::default();
+    kept.scenes[0].bright = Some(35);
+    let mut pc = Pretend::new(World { on: 1, waking: 8, ..Default::default() });
+    assert_eq!(go(&mut pc, &kept, "play").0.skipped, Vec::<String>::new());
+    assert_eq!(pc.world().bright[1].1, 35);
+    // One that's known never to answer isn't waited for.
+    kept.monitors.push(scenes::glow::Known { id: "two".into(), name: "Side Display".into(), answers: false, area: None, main: false });
+    let mut pc = Pretend::new(World { on: 1, locked: vec!["two".into()], ..Default::default() });
+    go(&mut pc, &kept, "play");
+    assert_eq!(pc.world().waited, Duration::ZERO);
+
+    // Night turned it off and never changed how bright it is.
+    kept.scenes[2].bright = Some(30);
+    let mut pc = Pretend::default();
+    let (_, before, _) = go(&mut pc, &kept, "night");
+    pc.change(|w| w.locked = vec!["two".into()]);
+    assert_eq!(switch::back(&mut pc, &before, &mut |_| {}).skipped, Vec::<String>::new());
+    // One that was on all the time should have listened.
+    let (_, before, _) = go(&mut pc, &kept, "night");
+    pc.change(|w| w.locked = vec!["one".into()]);
+    assert_eq!(switch::back(&mut pc, &before, &mut |_| {}).skipped, ["The brightness didn’t go back"]);
+}
+
+#[test]
+fn a_time_that_is_chosen_later_counts_from_then() {
+    let (mut pc, mut watcher) = (Pretend::default(), Watcher::default());
+    let at = |pc: &Pretend, hour: u16, minute: u16| pc.change(|w| w.clock = Clock::new(2026, 1, 5, hour * 60 + minute));
+    let night = |minute| Watched { scenes: vec![Scene { at: Some(At { minute, days: 0x7F, until: None }), ..Kept::default().scenes[2].clone() }], ..Default::default() };
+    at(&pc, 21, 50);
+    watcher.look(&mut pc, &night(23 * 60));
+    // Switched off, and at five past ten on again, with ten o'clock as its time.
+    watcher.look(&mut pc, &Watched::default());
+    at(&pc, 22, 5);
+    assert_eq!(watcher.look(&mut pc, &night(22 * 60)), None);
+    // Or only another time, a moment ago.
+    at(&pc, 22, 6);
+    assert_eq!(watcher.look(&mut pc, &night(22 * 60 + 5)), None);
+    // While a new version tries to start nothing's looked out for, but it's not forgotten.
+    watcher.look(&mut pc, &night(22 * 60 + 10));
+    watcher.look(&mut pc, &Watched { held: true, ..Default::default() });
+    at(&pc, 22, 11);
+    assert!(matches!(watcher.look(&mut pc, &night(22 * 60 + 10)), Some(Word::Came(..))));
+}
+
+#[test]
+fn a_time_in_the_hour_that_is_skipped_in_spring_still_comes() {
+    let (mut pc, mut watcher) = (Pretend::default(), Watcher::default());
+    let at = |pc: &Pretend, minute| pc.change(|w| w.clock = Clock::new(2026, 3, 29, minute));
+    let watched = Watched { scenes: vec![Scene { at: Some(At { minute: 150, days: 0x7F, until: None }), ..Kept::default().scenes[2].clone() }], ..Default::default() };
+    at(&pc, 119);
+    watcher.look(&mut pc, &watched);
+    // Half past two isn't there on that day.
+    at(&pc, 180);
+    assert!(matches!(watcher.look(&mut pc, &watched), Some(Word::Came(..))));
+    at(&pc, 181);
+    assert_eq!(watcher.look(&mut pc, &watched), None);
+}
+
+#[test]
+fn an_output_that_is_muted_is_said() {
+    let muted = vec!["screen".to_owned(), "game".to_owned()];
+    let mut kept = Kept::default();
+    let mut pc = Pretend::new(World { muted: muted.clone(), ..Default::default() });
+    assert_eq!(go(&mut pc, &kept, "work").0.skipped, ["Speakers are muted in Windows"]);
+    assert_eq!(go(&mut pc, &kept, "night").0.skipped, ["Headset is muted in Windows"]);
+    assert_eq!(pc.world().muted, muted, "someone wanted that");
+    // At nought it's just as quiet.
+    kept.scenes[1].volume = 0;
+    assert_eq!(go(&mut pc, &kept, "work").0.skipped, Vec::<String>::new());
+}
+
+/// A backup may hold it for longer than anyone waits at the start.
+#[test]
+fn a_file_that_could_not_be_read_is_not_written_over() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = folder("held");
+    let mut kept = Kept::default();
+    kept.scenes[0].name = "Mine".into();
+    kept.save(&folder).unwrap();
+    let hold = || std::fs::OpenOptions::new().read(true).share_mode(0).open(Kept::file(&folder)).unwrap();
+    let held = hold();
+    let mut now = Kept::load(&folder);
+    assert!(scenes::disk::unread(&Kept::file(&folder)));
+    now.loud = 40;
+    assert!(now.save(&folder).is_err(), "still held");
+    drop(held);
+    now.save(&folder).unwrap();
+    assert_eq!(Kept::load(&folder).loud, 40);
+    let aside = std::fs::read_to_string(folder.join("scenes.unreadable-1.json")).unwrap();
+    assert!(aside.contains("Mine") && !scenes::disk::unread(&Kept::file(&folder)));
+    // Only once.
+    now.save(&folder).unwrap();
+    assert!(!folder.join("scenes.unreadable-2.json").exists());
+    std::fs::remove_dir_all(folder).unwrap();
 }

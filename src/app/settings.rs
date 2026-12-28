@@ -1438,20 +1438,38 @@ impl App {
 
     fn about(&mut self, ui: &egui::Ui, room: Rect) {
         let painter = ui.painter();
-        // The card for a new version comes between, and what's there stays together in the middle.
-        let card_there = motion::turn(ui.ctx(), Id::unique("news card"), notice::has_card(&self.updates), motion::SMOOTH);
-        let middle = pos2(room.center().x, 172.0 - motion::near(ui.ctx(), 57.0 * card_there));
+        let middle = pos2(room.center().x, 118.0);
         own_logo(painter, middle, 88.0);
-        write_mid(painter, middle + vec2(0.0, 74.0), NAME, bold(22.0), 200.0, TEXT);
+        write_mid(painter, middle + vec2(0.0, 72.0), NAME, bold(22.0), 200.0, TEXT);
         let version = format!("Version {VERSION}{}", if self.real() { "" } else { ", demo" });
-        write_mid(painter, middle + vec2(0.0, 98.0), &version, medium(13.0), 200.0, QUIET);
-        let place = |down: f32, high: f32| Rect::from_min_size(pos2(room.center().x - 208.0, middle.y + down), vec2(416.0, high));
+        write_mid(painter, middle + vec2(0.0, 96.0), &version, medium(13.0), 200.0, QUIET);
+        let (top, wide) = (middle.y + 130.0, 148.0);
+        let left = room.center().x - (3.0 * wide + 20.0) / 2.0;
+        let place = |down: f32, high: f32| Rect::from_min_size(pos2(left, top + down), vec2(3.0 * wide + 20.0, high));
+        // The card for a new version takes the place of the tiles.
         if notice::has_card(&self.updates) {
-            notice::card(&fade(ui, card_there), place(130.0, 104.0), &self.updates, NAME);
+            notice::card(ui, place(0.0, 104.0), &self.updates, NAME);
+        } else {
+            let (scenes, screens) = (self.kept.scenes.len(), self.here.as_ref().map_or(1, |(_, connected)| *connected));
+            let on = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).map_or_else(|| "None".to_owned(), |scene| scene.name.clone());
+            let tiles = [
+                (Some(Icon::Copy), VIOLET, scenes.to_string(), if scenes == 1 { "Scene" } else { "Scenes" }),
+                (Some(Icon::Play), LEAF, on, "On now"),
+                (None, BLUE, screens.to_string(), if screens == 1 { "Screen" } else { "Screens" }),
+            ];
+            for (at, (icon, colour, first, then)) in tiles.into_iter().enumerate() {
+                let rect = Rect::from_min_size(pos2(left + at as f32 * (wide + 10.0), top), vec2(wide, 104.0));
+                card(painter, rect);
+                match icon {
+                    Some(icon) => badge(painter, rect.min + vec2(27.0, 27.0), icon, colour, 26.0),
+                    None => output_mark(painter, rect.min + vec2(27.0, 27.0), Plays::Monitor),
+                }
+                write(painter, rect.min + vec2(14.0, 62.0), &first, bold(17.0), wide - 28.0, TEXT);
+                write(painter, rect.min + vec2(14.0, 83.0), then, medium(12.5), wide - 20.0, QUIET);
+            }
         }
-        let below = 130.0 + motion::near(ui.ctx(), 114.0 * card_there);
-        notice::switch(ui, place(below, notice::SWITCH), &self.updates);
-        let rect = place(below + notice::SWITCH + 10.0, LINE);
+        notice::switch(ui, place(114.0, notice::SWITCH), &self.updates);
+        let rect = place(124.0 + notice::SWITCH, LINE);
         card(painter, rect);
         if line(ui, rect, Icon::Folder, BLUE, "Files", End::More, false).clicked() {
             platform::show_folder(&self.folder);

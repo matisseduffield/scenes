@@ -30,14 +30,22 @@ pub struct World {
     /// Lets the demo be heard. In tests nothing is.
     pub aloud: Option<fn(Cue, u8)>,
     pub outputs: Vec<Output>,
+    /// The sound of the second screen, which is only there while that's on, and how often it's looked for until it is.
+    pub far: Option<(String, usize)>,
     pub sound: Sound,
     pub volumes: Vec<(String, u8)>,
+    pub muted: Vec<String>,
     pub on: usize,
     pub connected: usize,
     /// Changes whenever Windows restarts, and an old layout doesn't fit any more.
     pub start: u32,
     pub open: Vec<String>,
+    /// Those of them that have no window, and those whose cross only does that.
+    pub tray: Vec<String>,
+    pub hides: Vec<String>,
     pub installed: Vec<String>,
+    /// The files of apps that only say so once they're running.
+    pub files: Vec<(String, String)>,
     /// These don't close when they're asked to.
     pub stubborn: Vec<String>,
     /// Asked to close, and still busy with it for this long.
@@ -95,12 +103,17 @@ impl Default for World {
                 output("chat", "Sonar - Chat", Kind::Chat),
                 output("mic", "Desk Mic", Kind::Other),
             ],
+            far: None,
             sound: Sound { main: "ear".into(), calls: "ear".into() },
             volumes: vec![("ear".into(), 66), ("game".into(), 55), ("screen".into(), 30)],
+            muted: Vec::new(),
             on: 2,
             connected: 2,
             start: 1,
             open: vec!["Chrome".into()],
+            tray: Vec::new(),
+            hides: Vec::new(),
+            files: Vec::new(),
             installed: names.map(str::to_owned).to_vec(),
             stubborn: Vec::new(),
             closing: Vec::new(),
@@ -131,6 +144,13 @@ impl Default for World {
             waited: Duration::ZERO,
             pace: Duration::ZERO,
         }
+    }
+}
+
+impl World {
+    /// Whether this monitor is here and on.
+    fn lit(&self, id: &str) -> bool {
+        self.away.iter().all(|a| a != id) && (self.on > 1 || self.desks.iter().all(|d| d.main || d.id != id))
     }
 }
 
@@ -171,6 +191,12 @@ impl Pretend {
         how(&mut self.0.lock().unwrap());
     }
 
+    /// The outputs without the one of a screen that's off.
+    fn heard(&self) -> Vec<Output> {
+        let World { outputs, far, on, .. } = self.world();
+        outputs.into_iter().filter(|o| far.as_ref().is_none_or(|(id, looks)| o.id != *id || on > 1 && *looks == 0)).collect()
+    }
+
     fn slowly(&self) {
         let pace = self.0.lock().unwrap().pace;
         if !pace.is_zero() {
@@ -193,12 +219,12 @@ impl Glow for Pretend {
         self.change(|w| (w.reads, w.waking) = (w.reads + 1, w.waking.saturating_sub(1)));
         let name = |id: &str| if id == "one" { "Studio Display" } else { "Side Display" }.to_owned();
         let answer = |id: &String, now: u8| if world.locked.contains(id) || world.waking > 0 && id == "two" { Answer::Silent } else { Answer::Ready(now) };
-        world.bright.iter().filter(|(id, _)| !world.away.contains(id)).map(|(id, now)| Monitor { id: id.clone(), name: name(id), answer: answer(id, *now) }).collect()
+        world.bright.iter().filter(|(id, _)| world.lit(id)).map(|(id, now)| Monitor { id: id.clone(), name: name(id), answer: answer(id, *now) }).collect()
     }
 
     fn present(&mut self) -> Vec<String> {
         let world = self.world();
-        world.bright.iter().map(|(id, _)| id.clone()).filter(|id| !world.away.contains(id)).collect()
+        world.bright.iter().map(|(id, _)| id.clone()).filter(|id| world.lit(id)).collect()
     }
 
     fn moment(&mut self) -> Moment {
@@ -210,7 +236,7 @@ impl Glow for Pretend {
 impl Windows for Pretend {
     fn desks(&mut self) -> Vec<Desk> {
         let world = self.world();
-        world.desks.into_iter().filter(|d| !world.away.contains(&d.id) && (d.main || world.on > 1)).collect()
+        world.desks.iter().filter(|d| world.lit(&d.id)).cloned().collect()
     }
 
     fn windows(&mut self) -> Vec<Open> {
@@ -237,7 +263,9 @@ impl Windows for Pretend {
 
 impl System for Pretend {
     fn outputs(&mut self) -> Vec<Output> {
-        self.world().outputs
+        let there = self.heard();
+        self.change(|w| if let Some((_, looks)) = w.far.as_mut().filter(|_| w.on > 1) { *looks = looks.saturating_sub(1) });
+        there
     }
 
     fn sound(&mut self) -> Option<Sound> {
@@ -246,11 +274,12 @@ impl System for Pretend {
 
     fn set_sound(&mut self, to: &Sound) -> Done {
         self.slowly();
+        let there = self.heard();
         let mut world = self.0.lock().unwrap();
         if world.refuse_sound {
             return Err(Trouble::Failed("refused".into()));
         }
-        if !world.outputs.iter().any(|o| o.id == to.main && !o.off) {
+        if !there.iter().any(|o| o.id == to.main && !o.off) {
             return Err(Trouble::Missing);
         }
         world.sound = to.clone();
@@ -259,15 +288,21 @@ impl System for Pretend {
     }
 
     fn volume(&mut self, output: &str) -> Option<u8> {
+        self.heard().iter().find(|o| o.id == output)?;
         self.world().volumes.iter().find(|(id, _)| id == output).map(|(_, v)| *v)
     }
 
     fn set_volume(&mut self, output: &str, to: u8) -> Done {
+        self.heard().iter().find(|o| o.id == output).ok_or(Trouble::Missing)?;
         let mut world = self.0.lock().unwrap();
         let Some((_, volume)) = world.volumes.iter_mut().find(|(id, _)| id == output) else { return Err(Trouble::Missing) };
         *volume = to;
         world.log.push(format!("volume {output} {to}"));
         Ok(())
+    }
+
+    fn muted(&mut self, output: &str) -> bool {
+        self.world().muted.iter().any(|id| id == output)
     }
 
     fn mics(&mut self) -> Vec<Output> {
@@ -291,14 +326,14 @@ impl System for Pretend {
     fn brightness(&mut self) -> Vec<(String, u8)> {
         let mut world = self.0.lock().unwrap();
         world.reads += 1;
-        world.bright.iter().filter(|(id, _)| !world.away.contains(id) && !world.locked.contains(id)).cloned().collect()
+        world.bright.iter().filter(|(id, _)| world.lit(id) && !world.locked.contains(id)).cloned().collect()
     }
 
     fn set_brightness(&mut self, screen: &str, to: u8) -> Done {
         let slow = self.world().slow;
         std::thread::sleep(slow);
         let mut world = self.0.lock().unwrap();
-        if world.away.iter().chain(&world.locked).any(|id| id == screen) {
+        if !world.lit(screen) || world.locked.iter().any(|id| id == screen) {
             return Err(Trouble::Missing);
         }
         let to = world.coarse.map_or(to, |steps| (u16::from(to) * u16::from(steps) / 100 * 100 / u16::from(steps)) as u8);
@@ -354,6 +389,10 @@ impl System for Pretend {
         let mut world = self.0.lock().unwrap();
         world.on = 1;
         world.log.push("screens 1".into());
+        // Windows takes another one if that goes.
+        if world.far.as_ref().is_some_and(|(id, _)| *id == world.sound.main) {
+            world.sound = Sound { main: "ear".into(), calls: "ear".into() };
+        }
         Ok(())
     }
 
@@ -373,13 +412,26 @@ impl System for Pretend {
         self.world().open.contains(&app.name)
     }
 
+    fn shows(&mut self, app: &App) -> bool {
+        self.running(app) && !self.world().tray.contains(&app.name)
+    }
+
+    fn file(&mut self, app: &App) -> Option<String> {
+        let world = self.world();
+        let its = world.files.into_iter().find(|(name, _)| *name == app.name)?.1;
+        world.windows.iter().any(|w| w.exe == its).then_some(its)
+    }
+
     fn open(&mut self, app: &App) -> Done {
         self.slowly();
         let mut world = self.0.lock().unwrap();
         if !world.installed.contains(&app.name) {
             return Err(Trouble::Missing);
         }
-        world.open.push(app.name.clone());
+        world.tray.retain(|name| *name != app.name);
+        if !world.open.contains(&app.name) {
+            world.open.push(app.name.clone());
+        }
         world.coming.iter_mut().filter(|c| c.app == app.name).for_each(|c| c.going = true);
         world.log.push(format!("open {}", app.name));
         Ok(())
@@ -432,6 +484,8 @@ impl System for Pretend {
                 }
                 !left.is_zero()
             });
+            let (hidden, gone): (Vec<_>, Vec<_>) = gone.into_iter().partition(|name| world.hides.contains(name));
+            world.tray.extend(hidden);
             world.open.retain(|name| !gone.contains(name));
             !world.pace.is_zero()
         };

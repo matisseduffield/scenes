@@ -5,11 +5,17 @@ One click switches the sound, the screens and the open apps for Play, Work or Ni
 - **Try it safely:** `scenes.exe --demo` uses a made-up PC, with its own files. Nothing real is switched. Add `--stubborn` to see an app that won't close. Add `--sounds` to start with its sounds on, `--dims` to see Night dim, and `--one` or `--missing` for a desk with one monitor or with one that isn't there now. It can run beside the real one, and `scenes.exe --demo --quit` stops only the demo.
 - **Sounds:** off until switched on in General. They are made in `src/cues.rs`; `cargo run --example wavs -- sounds` writes them to files.
 - **For real:** `scenes.exe`. The first switch changes the real sound, screens and apps.
-- **Files:** `scenes.json` (the scenes) and `now.json` (what's on, and the way back).
+- **Files:** `scenes.json` (the scenes) and `now.json` (what's on, and the way back). One that another program has open at the start is never written over: it's tried again every few seconds, and counts as soon as it can be read.
 - **By itself:** a scene can come with keys, at a set time or when an app starts. One that comes by itself closes nothing until it's told to. With none of these in use, nothing runs in between.
+- **Sound and screens:** a second screen comes on before the sound changes and goes off after it, as a monitor's speakers are only there while it's on. Its sound is waited for for up to 3 seconds and its brightness for up to 8. An output that's off or muted in Windows is left like that, and that's said.
+- **The way back** is on the card of the scene that's on. If there is none, because the first switch was cut short or that scene was removed, it has a row under the cards.
+- If going back leaves something out, such as a screen that's away, that way back can be tried again until the next switch. Scenes from a file that's opened during a switch are taken in once it's over.
+- **A time** counts from when it was chosen. If the clock jumps an hour ahead, as in spring, scenes with a time in that hour still come.
+- A file with something broken in it is copied to `….unreadable-1.json` before it's written over.
+- Undo after removing a scene keeps what was changed since. After "Original scenes" or loading a file it goes once something is changed.
 - **An end, if it's chosen:** a scene that came at its set time goes again at its end, and what it changed is as it was before. Apps stay as they are. Whatever was changed by hand meanwhile stays, and switching or going back by hand means the end does nothing. An end that was missed because the PC was off or asleep is made up for once it's on, unless it's the scene's time again by then. If a second scene comes during the first, the later one counts, and its end leads back past every scene that's over by then. Without an end a scene stays. This is in `src/ending.rs`, and what's waiting is in `now.json`.
 - A scene file (Settings, General, Advanced options) is checked before it's taken, and only opens apps that are in the Start menu.
-- Apps are asked to close, never forced. No admin, and online only to look for new versions if that's switched on.
+- Apps are asked to close, never forced. No admin, and online only to look for new versions if that's switched on. One that has no window, as it sits in the tray, counts as closed, and gets its window back when a scene opens it. Steam is told to stop wherever it is.
 
 ## Windows' own taskbar, and others
 
@@ -22,9 +28,12 @@ One click switches the sound, the screens and the open apps for Play, Work or Ni
 - `src/glow.rs`: how bright each monitor is. A monitor is known by its model and its serial number, scrambled. One that's away keeps its value.
 - `src/dim.rs`: scenes that dim by themselves and slow fades. What the monitors had before is in `night.json` until they have it back. A change by hand wins until the time is over.
 - `src/keeper.rs`: the one thread that talks to monitors outside of a switch, for the sliders and for dimming. It sleeps when there's nothing to do.
-- `src/places.rs` and `src/windows_desk.rs`: where windows go, as shares of a monitor, by app and never by title. Full-screen and administrator windows are left alone, and that's said.
+- `src/places.rs` and `src/windows_desk.rs`: where windows go, as shares of a monitor, by app and never by title. Full-screen and administrator windows are left alone, and that's said. Turning a screen off is only for now as far as Windows is concerned, so after a restart, or when a monitor is plugged in again, both may be on.
 - **Rarer:** one app can be left out of the saved windows, all of them can be forgotten, and a scene can copy its screens from another. Dimming times are never copied, or two would dim at once.
 - `src/app/settings/desk.rs`: the Screens part of a scene's page. All of it is off until it's chosen.
+
+On a low screen, such as 1920 x 1080 at 200%, everything in the settings is drawn smaller, so that all of it is in reach. Names in other
+scripts use Windows' own fonts, each read only once there's a letter for it.
 
 Test with `cargo test --workspace --lib --bins --tests`. Plain `cargo test` also builds the examples.
 
@@ -41,7 +50,7 @@ In the moving picture on the page, the app's own code drew its windows, with mad
 
 Off until someone switches on "Tell me about new versions" on the About page. While it's off nothing is ever asked. Switched on it asks
 GitHub right away and then once a day, for one small text beside the newest release, `update.txt`. GitHub sees the name Scenes and an
-address, as with any download, and nothing else.
+address, as with any download, and nothing else. Without internet the About page says so, and it asks again every hour.
 
 - `renew/` does the work and has no window code: looking, getting, checking, putting in place. `popup/src/notice.rs` is what's seen: a
   dot on the icon, a badge on the popup's corner, the page it opens, a line in the menu, and the card and switch on the About page.

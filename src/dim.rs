@@ -232,15 +232,24 @@ pub struct Earlier {
 }
 
 impl Night {
+    pub fn file(folder: &Path) -> PathBuf {
+        folder.join("night.json")
+    }
+
     pub fn load(folder: &Path) -> Self {
-        let file = folder.join("night.json");
-        let kept: Self = disk::patiently(|| std::fs::read(&file)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let file = Self::file(folder);
+        let kept: Self = disk::read(&file).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         Self { file: Some(file), ..kept }
     }
 
     fn save(&self) -> Result<(), String> {
         let Some(file) = &self.file else { return Ok(()) };
         disk::write(file, &serde_json::to_vec(self).map_err(|e| e.to_string())?)
+    }
+
+    /// What was chosen may be how things are already, and then the next step has nothing to do. It has to outlast a restart all the same.
+    fn save_news(&self, known: (Vec<Lamp>, Option<Pause>)) -> Result<(), String> {
+        if known == (self.lamps.clone(), self.pause) { Ok(()) } else { self.save() }
     }
 
     /// Whether a monitor still has to get back what it had, or is on its way somewhere.
@@ -516,6 +525,7 @@ impl Night {
             return out;
         }
         let now = system.moment().whole();
+        let known = (self.lamps.clone(), self.pause);
         if own {
             self.pause = None;
             // Another scene may still have been on its way.
@@ -541,7 +551,7 @@ impl Night {
                 self.hold(&timers, now);
             }
         }
-        if let Err(why) = self.step(system, &timers) {
+        if let Err(why) = self.save_news(known).and_then(|()| self.step(system, &timers)) {
             return out.map(|mut out| {
                 out.skipped.push(why);
                 out
@@ -595,6 +605,7 @@ impl Night {
 
     /// Someone chose how bright the monitors in `chosen` are, so they stay like that until nobody's time is left.
     fn back_but(&mut self, system: &mut dyn System, scene: Option<&str>, before: &Before, chosen: &[String], kept: &Kept, say: &mut dyn FnMut(Step)) -> Outcome {
+        let known = (self.lamps.clone(), self.pause);
         let left = std::mem::replace(&mut self.active, scene.map(str::to_owned));
         let lit = !before.bright.is_empty() || left.and_then(|id| kept.scene(&id)).is_some_and(|s| s.bright.is_some());
         let timers = kept.timers();
@@ -628,7 +639,7 @@ impl Night {
                 }
             }
         }
-        if let Err(why) = self.step(system, &timers) {
+        if let Err(why) = self.save_news(known).and_then(|()| self.step(system, &timers)) {
             out.skipped.push(why);
         }
         out

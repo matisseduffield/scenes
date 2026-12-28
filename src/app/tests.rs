@@ -63,7 +63,7 @@ impl Screen {
     pub fn hold(&mut self, id: &str, step: Step) {
         let (send, news) = mpsc::channel();
         self.held = Some(send);
-        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, puts: false, over: None, news });
+        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, way: None, puts: false, over: None, news });
         self.wait(0.8);
     }
 
@@ -77,7 +77,7 @@ impl Screen {
         self.held = Some(send);
         motion::jump(&self.ctx, progress(), 0.0);
         forget_words(&self.ctx, step_words());
-        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, puts: false, over: None, news });
+        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, way: None, puts: false, over: None, news });
     }
 
     pub fn step(&mut self, step: Step) {
@@ -428,6 +428,79 @@ fn the_banner_switches() {
 }
 
 #[test]
+fn on_a_low_screen_all_of_the_settings_are_smaller() {
+    // As high as a usual screen at 200%, without its bar.
+    const LOW: (i32, i32) = (1920, 984);
+    let mut s = Screen::new(2.0);
+    s.app.room = |_| Some(LOW);
+    s.open(false);
+    assert_eq!(s.ctx.pixels_per_point(), 2.0);
+    s.settings(Section::General);
+    let size = SETTINGS * s.ctx.pixels_per_point();
+    assert!(size.y <= LOW.1 as f32 + 0.5 && size.y > LOW.1 as f32 - 2.0, "{size}");
+    assert!(s.delay > Duration::from_secs(3600), "it settles at that");
+    // On a screen with room for it they're as big as ever, and so is the popup.
+    s.app.room = |_| Some((3840, 2064));
+    s.wait(0.1);
+    assert_eq!(s.ctx.pixels_per_point(), 2.0);
+    s.app.room = |_| Some(LOW);
+    s.wait(0.1);
+    assert!(s.ctx.pixels_per_point() < 2.0);
+    s.app.close();
+    s.open(false);
+    assert_eq!(s.ctx.pixels_per_point(), 2.0);
+}
+
+/// A backup may hold them for longer than anyone waits at the start.
+#[test]
+fn files_that_were_held_at_the_start_come_back_and_are_never_written_over() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut s = Screen::new(1.0);
+    let mut mine = Kept::default();
+    mine.scenes.truncate(2);
+    mine.scenes[0].name = "Mine".into();
+    mine.save(&s.folder).unwrap();
+    let on = Now { active: Some("work".into()), back: Some(Back { scene: Some("play".into()), before: Default::default() }), timed: None };
+    on.save(&s.folder).unwrap();
+    let hold = |file| std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap();
+    let held = [hold(Kept::file(&s.folder)), hold(Now::file(&s.folder))];
+    (s.app.kept, s.app.now) = (Kept::load(&s.folder), Now::load(&s.folder));
+    s.app.wait_for_files();
+    s.open(false);
+    assert!(s.has("Night") && !s.has("Mine"));
+    s.app.kept.loud = 40;
+    s.app.keep();
+    s.frame(Vec::new());
+    assert!(s.app.toast.as_ref().unwrap().words.starts_with("Not saved"));
+    drop(held);
+    // Also with nobody touching it.
+    soon(&mut s, "they're read", |s| s.app.kept.scenes[0].name == "Mine");
+    s.settle();
+    assert!(s.has("Mine") && s.has("Your scenes are back"));
+    assert_eq!((&s.app.kept, &s.app.now), (&mine, &on));
+    assert_eq!(Kept::load(&s.folder), mine);
+    s.app.kept.loud = 30;
+    s.app.keep();
+    assert_eq!(Kept::load(&s.folder).loud, 30);
+}
+
+#[test]
+fn a_change_made_while_the_file_was_held_gives_way_to_what_is_in_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut s = Screen::new(1.0);
+    let mut mine = Kept::default();
+    mine.scenes[0].name = "Mine".into();
+    mine.save(&s.folder).unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(Kept::file(&s.folder)).unwrap();
+    s.app.kept = Kept::load(&s.folder);
+    drop(held);
+    // It doesn't go to a scene that only stood in for the real one, either.
+    s.app.switch_to("play");
+    assert!(s.app.run.is_none() && s.pc.world().log.is_empty());
+    assert_eq!(s.app.kept, mine);
+}
+
+#[test]
 fn many_scenes_scroll() {
     let mut screen = Screen::new(1.0);
     for _ in 0..12 {
@@ -525,7 +598,7 @@ fn a_scene_that_comes_by_itself_closes_nothing_and_asks_afterwards() {
     screen.app.kept.ask = false;
     screen.app.kept.scenes[2].at = Some(scene::At { minute: 0, days: 1, until: None });
     screen.pc.change(|w| w.open = vec!["Steam".into()]);
-    screen.app.came("night", None);
+    screen.app.came("night", Some(0));
     screen.settle();
     assert_eq!(screen.app.now.active.as_deref(), Some("night"));
     assert!(screen.pc.world().open.contains(&"Steam".into()) && !screen.log().contains(&"ask Steam".into()));
@@ -543,11 +616,11 @@ fn the_message_is_only_there_if_it_was_asked_for() {
         let mut screen = Screen::new(1.0);
         screen.app.kept.tell = tell;
         screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1, until: None });
-        screen.app.came("play", None);
+        screen.app.came("play", Some(0));
         screen.settle();
         assert_eq!(screen.log().contains(&"message Play is on: Switched by itself".into()), tell);
         let many = screen.log().len();
-        screen.app.came("play", None);
+        screen.app.came("play", Some(0));
         screen.settle();
         assert_eq!(screen.log().len(), many, "it's on already");
     }
@@ -790,7 +863,7 @@ fn nothing_is_heard_unless_sounds_are_on() {
     screen.press("Go back");
     screen.settle();
     screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1, until: None });
-    screen.app.came("play", None);
+    screen.app.came("play", Some(0));
     screen.settle();
     assert_eq!(played(&screen), Vec::<String>::new());
     assert_eq!(screen.app.now.active.as_deref(), Some("play"));
@@ -828,7 +901,7 @@ fn every_moment_has_its_sound() {
     // By itself it's the same, and turned right down there's nothing.
     screen.app.kept.loud = 0;
     screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1, until: None });
-    screen.app.came("play", None);
+    screen.app.came("play", Some(0));
     screen.settle();
     heard(&mut screen, &[]);
 }
@@ -1127,10 +1200,26 @@ fn a_scene_whose_time_comes_during_a_switch_comes_after_it() {
     screen.settle();
     assert_eq!(screen.app.now.active.as_deref(), Some("play"));
     screen.app.switch_to("work");
-    screen.app.came("night", None);
+    screen.app.came("night", Some(0));
     screen.settle();
     screen.settle();
     assert_eq!(screen.app.now.active.as_deref(), Some("night"));
+}
+
+#[test]
+fn a_scene_with_a_time_is_not_brought_by_what_another_one_opened() {
+    let mut screen = Screen::new(1.0);
+    let work = &mut screen.app.kept.scenes[1];
+    (work.starts, work.at) = (Some(scene::App::new("Steam", "steam.exe")), Some(scene::At { minute: 540, days: 1, until: None }));
+    screen.open(false);
+    screen.press("Play");
+    screen.settle();
+    screen.app.came("work", None);
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("play"));
+    screen.app.came("work", Some(540));
+    screen.settle();
+    assert_eq!(screen.app.now.active.as_deref(), Some("work"));
 }
 
 #[test]
@@ -1273,6 +1362,9 @@ fn closing_a_window_leaves_scenes_running() {
         let out = s.ctx.clone().run_logic(&input, |ctx| s.app.asked_to_close(ctx));
         assert!(out.viewport_commands.values().flatten().any(|command| *command == egui::ViewportCommand::CancelClose), "all of Scenes would end");
         assert!(s.app.settings.is_none());
+        // In a frame that's drawn too, `logic` goes first and answers.
+        let out = s.ctx.clone().run_ui(input, |ui| eframe::App::logic(&mut s.app, ui.ctx(), &mut eframe::Frame::_new_kittest()));
+        assert!(out.viewport_output.values().flat_map(|v| &v.commands).any(|command| *command == egui::ViewportCommand::CancelClose));
     }
 }
 
@@ -1329,7 +1421,7 @@ fn a_new_version_waits_and_gets_everything() {
     assert!(s.app.lent && s.app.keeper.is_none() && !owes(&s), "the day is back first");
     assert_eq!(s.pc.world().bright, days);
     // Whatever comes now is for the new one.
-    s.app.came("play", None);
+    s.app.came("play", Some(0));
     s.app.switch_to("play");
     assert!(s.app.run.is_none() && s.app.waiting.is_some());
     s.app.kept.scenes[0].name = "Games".into();
@@ -1346,4 +1438,123 @@ fn a_new_version_waits_and_gets_everything() {
     // What came in the meantime comes now.
     s.settle();
     assert_eq!(s.app.now.active.as_deref(), Some("play"));
+}
+
+/// No card says that it's on, so none has the way back on it.
+#[test]
+fn the_way_back_is_shown_without_a_scene_that_is_on() {
+    // The very first switch was cut short, and the program started again.
+    let mut screen = Screen::new(1.0);
+    let before = switch::Before { half: true, volumes: vec![("ear".into(), 20)], ..Default::default() };
+    screen.app.now = Now { active: None, back: Some(Back { scene: None, before }), timed: None };
+    screen.open(false);
+    let high = screen.app.whole().y;
+    screen.press("Go back to how it was");
+    screen.settle();
+    assert_eq!((screen.pc.world().volumes[0].1, &screen.app.now), (20, &Now::default()));
+    assert!(!screen.has("Go back to how it was") && screen.app.whole().y < high);
+    // The scene that's on was removed.
+    screen.app.kept.ask = false;
+    screen.press("Night");
+    screen.settle();
+    assert!(screen.has("Go back") && !screen.has("Go back to how it was"));
+    screen.app.open_settings(Screen::scene("night"));
+    screen.settle();
+    screen.click(BIN);
+    screen.press("Remove");
+    screen.app.close();
+    screen.open(false);
+    assert!(screen.has("Go back to how it was"));
+}
+
+#[test]
+fn what_was_left_out_can_be_read_to_its_end() {
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    let (one, two) = ("No headset found", "A monitor isn’t on, so its windows went to the main one");
+    screen.app.skipped = vec![one.into()];
+    let high = screen.app.whole().y;
+    screen.app.skipped = vec![two.into(), one.into()];
+    screen.wait(0.5);
+    let rects: Vec<Rect> = [two, one].iter().map(|words| screen.texts.iter().find(|(t, _)| t == words).unwrap().1).collect();
+    assert!(rects[0].height() > 1.5 * rects[1].height(), "{rects:?}");
+    assert!(rects[1].top() > rects[0].bottom() + 10.0 && screen.app.whole().y > high + 45.0);
+}
+
+#[test]
+fn undoing_a_removal_keeps_what_was_changed_since() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.scenes[2].dusk = Some(scenes::dim::Dusk { except: vec!["play".into()], ..Default::default() });
+    screen.settings(Screen::scene("play"));
+    let was = screen.app.kept.scenes.clone();
+    screen.click(BIN);
+    screen.press("Remove");
+    // The page of the next one is there now.
+    screen.press("Headset");
+    let new = screen.app.kept.add();
+    screen.app.kept.scenes[1].volume = 33;
+    screen.app.keep();
+    screen.press("Undo");
+    let now = &screen.app.kept.scenes;
+    assert_eq!(now.iter().map(|s| &*s.id).collect::<Vec<_>>(), ["play", "work", "night", &*new]);
+    assert_eq!((&now[0], now[1].speaker, now[2].volume, &now[2].dusk), (&was[0], Speaker::Headset, 33, &was[2].dusk));
+}
+
+#[test]
+fn undoing_a_reset_is_only_offered_until_something_is_changed() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("work"));
+    screen.app.kept.scenes[1].volume = 11;
+    screen.app.replace(Kept::default().scenes, "Original scenes are back");
+    screen.wait(0.3);
+    assert!(screen.has("Undo"));
+    screen.press("Headset");
+    assert!(!screen.has("Undo") && screen.app.kept.scenes[1].speaker == Speaker::Headset);
+}
+
+#[test]
+fn a_way_back_that_ended_early_can_be_tried_again() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.ask = false;
+    screen.open(false);
+    let was = screen.pc.world().sound.main.clone();
+    screen.press("Night");
+    screen.settle();
+    assert_ne!(screen.pc.world().sound.main, was);
+    // What played before is switched off while going back.
+    let outputs = screen.pc.world().outputs.clone();
+    screen.pc.change(|w| w.outputs.retain(|o| o.id != was));
+    screen.press("Go back");
+    screen.settle();
+    assert!(screen.app.now.back.is_none() && screen.app.again.is_some());
+    assert!(screen.has("Try going back again") && screen.has("The old sound output isn’t there"), "{:?}", screen.words());
+    screen.pc.change(|w| w.outputs = outputs);
+    screen.press("Try going back again");
+    screen.settle();
+    assert_eq!(screen.pc.world().sound.main, was);
+    assert!(screen.app.again.is_none() && !screen.has("Try going back again"));
+    // Once something else is chosen, nobody wants that any more.
+    screen.app.again = Some(Back { scene: None, before: Default::default() });
+    screen.press("Play");
+    screen.settle();
+    assert!(screen.app.again.is_none() && screen.has("Go back"));
+}
+
+#[test]
+fn scenes_from_a_file_wait_for_the_switch_that_goes_on() {
+    let mut screen = Screen::new(1.0);
+    screen.app.kept.ask = false;
+    screen.settings(Section::General);
+    let one = vec![scene::Scene { name: "Reading".into(), ..screen.app.kept.scenes[2].clone() }];
+    let (send, news) = mpsc::channel();
+    screen.app.run = Some(Run { id: Some("night".into()), step: Some(Step::Sound), after: false, back: false, way: None, puts: false, over: None, news });
+    screen.app.finder.0.send(Found::Loaded(Ok(one))).unwrap();
+    screen.wait(0.2);
+    assert_eq!(screen.app.kept.scenes.len(), 3);
+    screen.app.replace(Vec::new(), "");
+    screen.wait(0.2);
+    assert!(screen.has("Not while it’s switching"));
+    send.send(News::Done(Ok((Default::default(), None)))).unwrap();
+    screen.settle();
+    assert_eq!(screen.app.kept.scenes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Reading"]);
 }

@@ -1,5 +1,6 @@
 //! What the small taskbar apps share. Taken from Stash and cut down to what a popup without secrets needs.
 
+pub mod ending;
 pub mod look;
 pub mod motion;
 pub mod notice;

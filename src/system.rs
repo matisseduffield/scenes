@@ -63,6 +63,8 @@ pub trait System: Glow + Windows {
     fn set_sound(&mut self, to: &Sound) -> Done;
     fn volume(&mut self, output: &str) -> Option<u8>;
     fn set_volume(&mut self, output: &str, to: u8) -> Done;
+    /// Whether nothing is heard from it, however loud it is.
+    fn muted(&mut self, output: &str) -> bool;
 
     /// The microphones, the same way.
     fn mics(&mut self) -> Vec<Output>;
@@ -81,6 +83,10 @@ pub trait System: Glow + Windows {
     fn set_layout(&mut self, to: &Layout) -> Done;
 
     fn running(&mut self, app: &App) -> bool;
+    /// Whether it has a window someone can see. Many apps go on without one, in the tray or unseen.
+    fn shows(&mut self, app: &App) -> bool;
+    /// The file of the program that its window belongs to, once it has one. Of an app from the store that's not known before.
+    fn file(&mut self, app: &App) -> Option<String>;
     fn open(&mut self, app: &App) -> Done;
     /// Asks it to close, the way its own cross does. It may take its time, or not do it at all.
     fn ask_to_close(&mut self, app: &App) -> Done;

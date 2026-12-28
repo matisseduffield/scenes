@@ -73,9 +73,13 @@ pub struct Outcome {
 /// Steam says goodbye to its servers first, so it gets at least this long.
 pub const STEAM: Duration = Duration::from_secs(20);
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
-/// How long a screen that has only just come on is left alone before it's asked or told again, and how often it is.
+/// How long a screen is left alone before it's asked or told again, and how often it is. One that has only just come on may take some
+/// seconds before it listens.
 const WAKES: Duration = Duration::from_millis(700);
 const TIMES: usize = 3;
+const SLEEPY: usize = 12;
+/// How long the sound of a monitor may take to be there after that has come on.
+const SOUNDS: Duration = Duration::from_secs(3);
 
 /// The outputs that could be meant by the headset or the speakers. `chosen` is the one picked by hand: if that's unplugged there's
 /// none. Without it, the headset is Sonar and never the headset behind it, and the speakers are the monitor.
@@ -107,13 +111,32 @@ fn target(outputs: &[Output], which: Speaker, chosen: Option<&str>) -> Result<So
     }
 }
 
+/// Whether there's something to close. In the tray it's as closed as its own cross makes it. Steam is told to stop in its own way, so
+/// that counts until it has.
+fn is_open(system: &mut dyn System, app: &App) -> bool {
+    if app.exe == "steam.exe" { system.running(app) } else { system.shows(app) }
+}
+
+/// The outputs, as soon as `all` are there. Not for long, as one may not come at all.
+fn awaited(system: &mut dyn System, all: impl Fn(&[Output]) -> bool) -> Vec<Output> {
+    let mut waited = Duration::ZERO;
+    loop {
+        let outputs = system.outputs();
+        if waited >= SOUNDS || all(&outputs) {
+            return outputs;
+        }
+        system.wait(LOOK_AGAIN);
+        waited += LOOK_AGAIN;
+    }
+}
+
 /// Waits for these to close, all at once. Gives back those that didn't.
 fn wait_for(system: &mut dyn System, mut asked: Vec<App>, patience: u8, say: &mut dyn FnMut(Step)) -> Vec<App> {
     let mut gone = Duration::ZERO;
     let patience = Duration::from_secs(patience.into());
     let limit = |app: &App| if app.exe == "steam.exe" { STEAM.max(patience) } else { patience };
     loop {
-        asked.retain(|app| system.running(app));
+        asked.retain(|app| is_open(system, app));
         let Some(first) = asked.iter().find(|app| gone < limit(app)) else { return asked };
         say(Step::Closing(first.name.clone()));
         system.wait(LOOK_AGAIN);
@@ -123,7 +146,7 @@ fn wait_for(system: &mut dyn System, mut asked: Vec<App>, patience: u8, say: &mu
 
 /// Those of them that are open now.
 pub fn open_ones(system: &mut dyn System, apps: &[App]) -> Vec<App> {
-    apps.iter().filter(|app| system.running(app)).cloned().collect()
+    apps.iter().filter(|app| is_open(system, app)).cloned().collect()
 }
 
 /// Asks these to close and waits. The second time round for those that stayed open too.
@@ -131,7 +154,7 @@ pub fn close(system: &mut dyn System, apps: &[App], patience: u8, say: &mut dyn 
     let mut out = Outcome::default();
     let mut asked = Vec::new();
     for app in apps {
-        if !system.running(app) {
+        if !is_open(system, app) {
             continue;
         }
         say(Step::Closing(app.name.clone()));
@@ -179,21 +202,50 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
         Speaker::Headset => kept.headset.as_deref(),
         Speaker::Speakers => kept.speakers.as_deref(),
     };
-    let target = target(&outputs, scene.speaker, chosen);
-    keep(&look(system, scene, target.as_ref().ok().map(|to| to.main.as_str())))?;
+    let mut to = target(&outputs, scene.speaker, chosen);
+    let mut before = look(system, scene, to.as_ref().ok().map(|to| to.main.as_str()));
+    keep(&before)?;
 
     let mut out = if closing { close(system, &scene.closes, kept.patience, say) } else { Outcome::default() };
-    if scene.sound {
+    // A monitor's sound is only there while it's on: one comes on before the sound changes, and goes off after that.
+    let wakes = scene.display && scene.screens == Screens::Both && system.layout().is_some_and(|now| now.screens < 2);
+    let lit = if wakes { system.present() } else { Vec::new() };
+    let mut woken = false;
+    if wakes {
+        say(Step::Screens);
+        woken = change_screens(system, scene.screens, &mut out);
+    }
+    let mut sound = scene.sound;
+    if sound && woken && to.is_err() {
+        to = target(&awaited(system, |all| !could_be(all, scene.speaker, chosen).is_empty()), scene.speaker, chosen);
+        // How loud that one was is only known now, and is written down before it changes.
+        if let Ok(Sound { main, .. }) = &to
+            && before.volumes.iter().all(|(id, _)| id != main)
+            && let Some(volume) = system.volume(main)
+        {
+            before.volumes.push((main.clone(), volume));
+            if let Err(why) = keep(&before) {
+                out.skipped.push(why);
+                sound = false;
+            }
+        }
+    }
+    if sound {
         say(Step::Sound);
-        match target {
-            Ok(to) => change_sound(system, &to, scene.volume, &mut out),
+        match to {
+            Ok(to) => {
+                change_sound(system, &to, scene.volume, &mut out);
+                // Someone did that, so it stays, as one that's off does.
+                if scene.volume > 0 && system.muted(&to.main) {
+                    out.skipped.push(if scene.speaker == Speaker::Headset { "Headset is muted in Windows" } else { "Speakers are muted in Windows" }.into());
+                }
+            }
             Err(why) => out.skipped.push(why.into()),
         }
     }
-    let mut woken = false;
-    if scene.display {
+    if scene.display && !wakes {
         say(Step::Screens);
-        woken = change_screens(system, scene.screens, &mut out);
+        change_screens(system, scene.screens, &mut out);
     }
     if let Some(mic) = &scene.mic {
         say(Step::Sound);
@@ -209,9 +261,10 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
         }
     }
     if let Some(bright) = scene.bright {
+        let fresh = |id: &str| woken && lit.iter().all(|l| l != id) && kept.monitors.iter().all(|k| k.id != id || k.answers);
         let mut here = system.monitors();
-        for _ in 1..TIMES {
-            if !woken || here.iter().all(|m| m.answer != Answer::Silent) {
+        for _ in 1..SLEEPY {
+            if here.iter().all(|m| m.answer != Answer::Silent || !fresh(&m.id)) {
                 break;
             }
             system.wait(WAKES);
@@ -219,7 +272,7 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
         }
         let (ready, silent): (Vec<_>, Vec<_>) = here.into_iter().partition(|m| m.answer != Answer::Silent);
         let screens: Vec<(String, u8)> = ready.into_iter().map(|m| (scene.level(&m.id).unwrap_or(bright), m.id)).map(|(to, id)| (id, to)).collect();
-        if screens.is_empty() || !change_brightness(system, &screens) {
+        if screens.is_empty() || !change_brightness(system, &screens, &fresh).is_empty() {
             out.skipped.push("The brightness didn’t change".into());
         } else {
             // Only of one that was given a value of its own is it expected.
@@ -228,12 +281,14 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
         }
     }
     for app in &scene.opens {
-        if system.running(app) {
+        // One without a window brings it back when it's opened again.
+        if system.shows(app) {
             continue;
         }
         say(Step::Opening(app.name.clone()));
         match system.open(app) {
-            Ok(()) if scene.puts && scene.windows().iter().any(|p| p.exe == app.exe) => out.late.push(app.clone()),
+            // One without a file is only known by its window.
+            Ok(()) if scene.puts && scene.windows().iter().any(|p| p.exe == app.exe || app.exe.is_empty()) => out.late.push(app.clone()),
             Ok(()) => {}
             Err(Trouble::Missing) => out.skipped.push(format!("{} isn’t installed", app.name)),
             Err(Trouble::Failed(_)) => out.skipped.push(format!("{} didn’t open", app.name)),
@@ -256,7 +311,7 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
 
 /// The windows of apps that were only just opened. This may take a while, and stops as soon as `go` says no.
 pub fn late(system: &mut dyn System, scene: &Scene, late: &[App], go: &dyn Fn() -> bool) -> Vec<String> {
-    let places: Vec<Place> = scene.windows().into_iter().filter(|p| late.iter().any(|app| app.exe == p.exe)).collect();
+    let places: Vec<Place> = scene.windows().into_iter().filter(|p| late.iter().any(|app| app.exe == p.exe || app.exe.is_empty())).collect();
     places::put(system, &places, late, &scene.opens, places::LATE, go)
 }
 
@@ -290,59 +345,36 @@ fn change_screens(system: &mut dyn System, to: Screens, out: &mut Outcome) -> bo
     false
 }
 
-/// A screen that has only just come on may not listen yet, so it's told a few times.
-fn change_brightness(system: &mut dyn System, to: &[(String, u8)]) -> bool {
+/// A screen may not listen at once, so it's told a few times, and more often if it's a `fresh` one. Gives back those that didn't.
+fn change_brightness(system: &mut dyn System, to: &[(String, u8)], fresh: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut left = to.to_vec();
-    for again in 0..TIMES {
+    for again in 0..SLEEPY {
+        if again >= TIMES && !left.iter().any(|(screen, _)| fresh(screen)) {
+            break;
+        }
         if again > 0 {
             system.wait(WAKES);
         }
         left.retain(|(screen, bright)| system.set_brightness(screen, *bright).is_err());
         if left.is_empty() {
-            return true;
+            break;
         }
     }
-    false
+    left.into_iter().map(|(screen, _)| screen).collect()
 }
 
 /// Puts sound, volume and screens back. Apps stay how they are.
 pub fn back(system: &mut dyn System, before: &Before, say: &mut dyn FnMut(Step)) -> Outcome {
     let mut out = Outcome::default();
+    // As above, a screen comes on before the sound changes and goes off after that.
+    let wakes = before.layout.as_ref().is_some_and(|to| system.layout().is_some_and(|now| now.screens < to.screens));
+    let lit = if wakes { system.present() } else { Vec::new() };
+    let woken = wakes && screens_back(system, before, say, &mut out);
     if before.sound.is_some() || !before.volumes.is_empty() {
-        say(Step::Sound);
-        let there: Vec<String> = system.outputs().into_iter().filter(|o| !o.off).map(|o| o.id).collect();
-        let mut failed = false;
-        for (id, volume) in before.volumes.iter().filter(|(id, _)| there.contains(id)) {
-            failed |= system.set_volume(id, *volume).is_err();
-        }
-        if let Some(sound) = &before.sound
-            && system.sound().as_ref() != Some(sound)
-        {
-            if there.contains(&sound.main) {
-                // Where calls went may have been unplugged since.
-                let calls = if there.contains(&sound.calls) { &sound.calls } else { &sound.main };
-                failed |= system.set_sound(&Sound { main: sound.main.clone(), calls: calls.clone() }).is_err();
-            } else {
-                out.skipped.push("The old sound output isn’t there".into());
-            }
-        }
-        if failed {
-            out.skipped.push("The sound didn’t go back".into());
-        }
+        sound_back(system, before, woken, say, &mut out);
     }
-    if let Some(layout) = &before.layout
-        && system.layout().as_ref() != Some(layout)
-    {
-        say(Step::Screens);
-        if layout.screens > system.connected() {
-            out.skipped.push("No second screen found".into());
-        } else if system.set_layout(layout).is_err() {
-            // Windows gives everything other numbers when it restarts. How many screens there were still counts.
-            let done = if layout.screens > 1 { system.all_screens() } else { system.main_only() };
-            if done.is_err() {
-                out.skipped.push("The screens didn’t go back".into());
-            }
-        }
+    if !wakes {
+        screens_back(system, before, say, &mut out);
     }
     if let Some(mic) = &before.mic
         && system.mic().as_ref() != Some(mic)
@@ -350,7 +382,9 @@ pub fn back(system: &mut dyn System, before: &Before, say: &mut dyn FnMut(Step))
     {
         out.skipped.push("The old microphone isn’t there".into());
     }
-    if !before.bright.is_empty() && !change_brightness(system, &before.bright) {
+    let fresh = |id: &str| woken && lit.iter().all(|l| l != id);
+    // Nobody changed how bright one is while it was off.
+    if change_brightness(system, &before.bright, &fresh).iter().any(|id| !fresh(id)) {
         out.skipped.push("The brightness didn’t go back".into());
     }
     if !before.windows.is_empty() {
@@ -361,6 +395,52 @@ pub fn back(system: &mut dyn System, before: &Before, say: &mut dyn FnMut(Step))
         out.skipped.extend(places::put(system, &before.windows, &[], &[], places::SOON, &|| true));
     }
     out
+}
+
+fn sound_back(system: &mut dyn System, before: &Before, woken: bool, say: &mut dyn FnMut(Step), out: &mut Outcome) {
+    say(Step::Sound);
+    let main = before.sound.as_ref().map(|s| &s.main);
+    let outputs = if woken { awaited(system, |all| before.volumes.iter().map(|(id, _)| id).chain(main).all(|id| all.iter().any(|o| o.id == *id))) } else { system.outputs() };
+    let there: Vec<String> = outputs.into_iter().filter(|o| !o.off).map(|o| o.id).collect();
+    // The one that plays now comes last, or it would be loud until the sound has moved.
+    let (first, rest): (Vec<_>, Vec<_>) = before.volumes.iter().filter(|(id, _)| there.contains(id)).partition(|(id, _)| Some(id) == main);
+    let mut failed = first.into_iter().any(|(id, volume)| system.set_volume(id, *volume).is_err());
+    if let Some(sound) = &before.sound
+        && system.sound().as_ref() != Some(sound)
+    {
+        if there.contains(&sound.main) {
+            // Where calls went may have been unplugged since.
+            let calls = if there.contains(&sound.calls) { &sound.calls } else { &sound.main };
+            failed |= system.set_sound(&Sound { main: sound.main.clone(), calls: calls.clone() }).is_err();
+        } else {
+            out.skipped.push("The old sound output isn’t there".into());
+        }
+    }
+    for (id, volume) in rest {
+        failed |= system.set_volume(id, *volume).is_err();
+    }
+    if failed {
+        out.skipped.push("The sound didn’t go back".into());
+    }
+}
+
+/// True if they did.
+fn screens_back(system: &mut dyn System, before: &Before, say: &mut dyn FnMut(Step), out: &mut Outcome) -> bool {
+    let Some(layout) = before.layout.as_ref().filter(|to| system.layout().as_ref() != Some(to)) else { return false };
+    say(Step::Screens);
+    if layout.screens > system.connected() {
+        out.skipped.push("No second screen found".into());
+        return false;
+    }
+    if system.set_layout(layout).is_err() {
+        // Windows gives everything other numbers when it restarts. How many screens there were still counts.
+        let done = if layout.screens > 1 { system.all_screens() } else { system.main_only() };
+        if done.is_err() {
+            out.skipped.push("The screens didn’t go back".into());
+            return false;
+        }
+    }
+    true
 }
 
 impl Before {

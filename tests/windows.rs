@@ -371,3 +371,30 @@ fn a_minimised_window_comes_back_maximised_only_if_it_was_saved_so() {
         assert_eq!((now.big, now.small), (big, true));
     }
 }
+
+/// Windows doesn't say what file such an app has until it's running.
+#[test]
+fn a_store_app_that_was_just_opened_gets_its_place_too() {
+    let mut pc = pc();
+    let mut place = slow_steam(&pc);
+    (place.exe, place.window) = ("claude.exe".into(), None);
+    pc.change(|w| {
+        w.coming.remove(0);
+        (w.coming[0].app, w.coming[0].window.exe) = ("Claude".into(), "claude.exe".into());
+        w.files = vec![("Claude".into(), "claude.exe".into())];
+    });
+    let mut kept = Kept::default();
+    kept.scenes[1].opens = vec![App { name: "Claude".into(), exe: String::new(), id: Some("Claude_pzs8sxrjxfjjc!Claude".into()) }];
+    (kept.scenes[1].places, kept.scenes[1].puts) = (vec![place.clone()], true);
+    let (out, ..) = go(&mut pc, &kept, "work");
+    assert_eq!((out.skipped, out.late.len()), (vec![], 1));
+    assert_eq!(switch::late(&mut pc, &kept.scenes[1], &out.late, &|| true), Vec::<String>::new());
+    let mut now = places::save(&mut pc, &apps()).0;
+    now.retain(|p| p.exe == "claude.exe");
+    assert_eq!(now, [place]);
+    // One that has no place of its own is let go of after a while, without a word.
+    kept.scenes[1].places[0].exe = "other.exe".into();
+    pc.change(|w| (w.files, w.open) = (Vec::new(), Vec::new()));
+    let (out, ..) = go(&mut pc, &kept, "work");
+    assert_eq!(switch::late(&mut pc, &kept.scenes[1], &out.late, &|| true), Vec::<String>::new());
+}

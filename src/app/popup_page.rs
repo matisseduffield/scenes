@@ -31,9 +31,18 @@ impl App {
         let inside = match self.page {
             Page::Menu => (if notice::offer(&self.updates).is_some() { 4.0 } else { 3.0 }) * OPTION + 2.0 * MARGIN,
             Page::News => notice::PAGE,
-            Page::Main => Self::cards_high(self.kept.scenes.len().min(MANY)) + self.skipped.len() as f32 * (NOTE + GAP) + 2.0 * PAD,
+            Page::Main => Self::cards_high(self.kept.scenes.len().min(MANY)) + (if self.adrift() { NOTE + GAP } else { 0.0 }) + self.skipped.iter().map(|words| self.note(words).1 + GAP).sum::<f32>() + 2.0 * PAD,
         };
         vec2(WIDTH, inside) + Vec2::splat(2.0 * ROOM)
+    }
+
+    /// There's a way back, but no scene that's on, and so no card for it: the first switch was cut short, or that scene was removed.
+    fn adrift(&self) -> bool {
+        self.has_way_back() && self.now.active.is_none()
+    }
+
+    fn has_way_back(&self) -> bool {
+        self.now.back.is_some() || self.again.is_some()
     }
 
     pub(super) fn main(&mut self, ui: &mut egui::Ui, sheet: Rect) {
@@ -55,13 +64,50 @@ impl App {
         if many > MANY {
             scroll_bar(ui.painter(), cards.expand2(vec2(7.0, 0.0)), all, down);
         }
+        let mut below = cards.bottom() + GAP;
+        if self.adrift() {
+            self.back_row(ui, Rect::from_min_size(pos2(area.left(), below), vec2(area.width(), NOTE)));
+            below += NOTE + GAP;
+        }
         let there = motion::run(&ctx, notes(), motion::SMOOTH).map_or(1.0, |gone| motion::ease(gone / motion::SMOOTH));
         let ui = &fade(ui, there);
-        for (at, words) in self.skipped.iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(area.left(), cards.bottom() + GAP + at as f32 * (NOTE + GAP)), vec2(area.width(), NOTE));
+        for words in &self.skipped {
+            let (galley, high) = self.note(words);
+            let rect = Rect::from_min_size(pos2(area.left(), below), vec2(area.width(), high));
+            below += high + GAP;
             ui.painter().rect_filled(rect, round(10.0), CARD);
             draw(ui.painter(), rect.left_center() + vec2(19.0, 0.0), Icon::Alert, 16.0, 1.5, AMBER);
-            write(ui.painter(), rect.left_center() + vec2(36.0, 0.0), words, medium(13.0), rect.width() - 48.0, TEXT);
+            let at = pos2(rect.left() + 36.0, motion::near(&ctx, rect.center().y - galley.size().y / 2.0));
+            ui.painter().galley(at, galley, TEXT);
+        }
+    }
+
+    /// Something that was left out, on as many lines as it takes, and how high its row is.
+    fn note(&self, words: &str) -> (std::sync::Arc<egui::Galley>, f32) {
+        let mut job = egui::text::LayoutJob::simple(words.to_owned(), medium(13.0), TEXT, WIDTH - 2.0 * PAD - 48.0);
+        job.wrap.max_rows = 4;
+        let galley = self.ctx.fonts_mut(|fonts| fonts.layout_job(job));
+        let one = galley.size().y / galley.rows.len().max(1) as f32;
+        let high = (NOTE + galley.size().y - one).round();
+        (galley, high)
+    }
+
+    /// The way back in a row of its own.
+    fn back_row(&mut self, ui: &egui::Ui, rect: Rect) {
+        let going = self.run.as_ref().filter(|run| run.id.is_none()).map(|run| run.step.as_ref().map_or_else(|| "Going back".into(), Step::says));
+        let words = going.unwrap_or_else(|| if self.now.back.is_some() { "Go back to how it was" } else { "Try going back again" }.into());
+        let can = self.run.is_none() && self.question.is_none();
+        let answer = press(ui, rect, Id::unique("back row"), &words);
+        let ink = if can { TEXT } else { QUIET };
+        ui.painter().rect_filled(rect, round(10.0), CARD);
+        if can {
+            glow(ui.painter(), rect, 10.0, 18, near(ui.ctx(), &answer));
+        }
+        focused(ui.painter(), rect, 10.0, &answer);
+        draw(ui.painter(), rect.left_center() + vec2(19.0, 0.0), Icon::Undo, 16.0, 1.5, ink);
+        write(ui.painter(), rect.left_center() + vec2(36.0, 0.0), &words, medium(13.0), rect.width() - 48.0, ink);
+        if answer.clicked() && can {
+            self.go_back();
         }
     }
 
@@ -90,7 +136,7 @@ impl App {
         painter.rect_filled(grown, round(CORNER), Color32::from_black_alpha((82.0 * busy).max(120.0 * hush) as u8));
 
         // What's on the card fades in whenever it's something else.
-        let what = if asks { 0 } else if running.is_some() { 1 } else if active && self.now.back.is_some() { 2 } else { 3 };
+        let what = if asks { 0 } else if running.is_some() { 1 } else if active && self.has_way_back() { 2 } else { 3 };
         let there = motion::fresh(ctx, answer.id.with("what"), (what, self.kept.details), motion::SMOOTH);
         let title = motion::fresh(ctx, answer.id.with("title"), asks, motion::SMOOTH);
         let ui = &fade(ui, if asks { title } else { there });
@@ -111,7 +157,7 @@ impl App {
             }
         } else {
             // On its own, the name stands in the middle.
-            let alone = !self.kept.details && running.is_none() && !(active && self.now.back.is_some());
+            let alone = !self.kept.details && running.is_none() && !(active && self.has_way_back());
             let down = motion::follow(ctx, answer.id.with("name"), if alone { CARD_HIGH / 2.0 } else { 26.0 }, motion::SMOOTH);
             let top = pos2(top.x, rect.top() + down);
             let named = &{
@@ -260,6 +306,7 @@ impl App {
                     0 => {
                         self.updates.get();
                         self.page = Page::News;
+                        platform::left_menu();
                     }
                     1 => {
                         let scene = self.now.active.clone().filter(|id| self.kept.scene(id).is_some()).unwrap_or_else(|| self.kept.scenes[0].id.clone());

@@ -5,7 +5,7 @@ use scenes::{
     glow::{Answer, Glow, State, rows},
     keeper::{GAP, Heard, Keeper, Say, hold},
     pretend::{Pretend, World},
-    scene::{App, Clock, Kept, Now},
+    scene::{App, Clock, Kept, Now, Screens},
     switch::{self, Before, Outcome},
 };
 use std::{
@@ -44,7 +44,7 @@ fn kept() -> Kept {
     let mut kept = Kept::default();
     let night = &mut kept.scenes[2];
     (night.bright, night.levels) = (Some(30), vec![("two".into(), 20)]);
-    (night.dusk, night.fade) = (Some(Dusk::default()), 30);
+    (night.dusk, night.fade, night.screens) = (Some(Dusk::default()), 30, Screens::Both);
     kept
 }
 
@@ -678,4 +678,34 @@ fn a_scene_chosen_in_its_own_time_does_not_wait_for_a_slow_one() {
     at(&pc, 1, 9, 0, 0);
     night.step(&mut pc, &kept.timers()).unwrap();
     assert_eq!((bright(&pc), night.owes()), ([60, 60], false), "what it was on its way to");
+}
+
+/// Shutting down the PC doesn't quit first, so what was chosen has to be in the file by then.
+#[test]
+fn a_choice_at_night_survives_a_restart() {
+    let folder = folder("choice");
+    let (mut pc, mut kept) = (Pretend::default(), kept());
+    kept.scenes[0].bright = Some(50);
+    let timers = kept.timers();
+    at(&pc, 0, 22, 0, 0);
+    let mut night = Night::load(&folder);
+    night.step(&mut pc, &timers).unwrap();
+    let (_, before) = go(&mut night, &mut pc, &kept, "play", false);
+    // On again that same night it stays, and in the morning it's still what Play has.
+    let mut night = Night::load(&folder);
+    night.active = Some("play".into());
+    for (day, hour) in [(0, 23), (1, 10)] {
+        at(&pc, day, hour, 0, 0);
+        night.step(&mut pc, &timers).unwrap();
+        assert_eq!((bright(&pc), night.paused()), ([50, 50], day == 0));
+    }
+    // The same after going back at night.
+    at(&pc, 0, 23, 0, 0);
+    let mut night = Night::load(&folder);
+    night.back(&mut pc, None, &before, &kept, &mut |_| {});
+    let mut night = Night::load(&folder);
+    at(&pc, 1, 10, 0, 0);
+    night.step(&mut pc, &timers).unwrap();
+    assert_eq!((bright(&pc), night.owes()), ([80, 70], false));
+    std::fs::remove_dir_all(folder).unwrap();
 }

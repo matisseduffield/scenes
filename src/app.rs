@@ -8,6 +8,7 @@ use popup::{
 };
 use scenes::{
     cues::Cue,
+    disk,
     NAME,
     dim::Night,
     glow::Monitor,
@@ -50,6 +51,8 @@ mod desk_tests;
 use parts::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How often a file that couldn't be read is tried again.
+const FREE: Duration = Duration::from_secs(3);
 pub const SETTINGS: Vec2 = vec2(860.0, 580.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,6 +108,8 @@ struct Run {
     /// It leaves the question about closing for the end.
     after: bool,
     back: bool,
+    /// The way back it goes, if that was pressed.
+    way: Option<scene::Back>,
     /// It puts windows in their places.
     puts: bool,
     /// The name of the scene that's over.
@@ -138,6 +143,8 @@ enum Found {
     Came(String, Option<i64>),
     /// The scene that's on is over by now.
     Over(i64),
+    /// Files that couldn't be read at the start may be free by now.
+    Free,
     Saved(Result<(), String>),
     Loaded(Result<Vec<Scene>, String>),
     Apps(Vec<scene::App>),
@@ -186,9 +193,46 @@ impl Toast {
 /// How it was before.
 enum Undo {
     /// All of the scenes, as some of them went.
-    All(Vec<Scene>, Now),
+    All(Box<Gone>),
     /// Only this one.
     One(Box<Scene>),
+}
+
+struct Gone {
+    was: Vec<Scene>,
+    now: Now,
+    /// How the scenes were right after that.
+    left: Vec<Scene>,
+    /// Others came in their place, and it wasn't just that one was removed.
+    others: bool,
+}
+
+impl Gone {
+    /// Whether these scenes have changed so much since then that the old ones can't come back beside them.
+    fn late(&self, scenes: &[Scene]) -> bool {
+        let known = |all: &[Scene], scene: &Scene| all.iter().any(|s| s.id == scene.id);
+        if self.others { self.left != scenes } else { scenes.iter().any(|s| known(&self.was, s) && !known(&self.left, s)) }
+    }
+
+    /// The old scenes, with whatever was changed or added since.
+    fn with(&self, mut scenes: Vec<Scene>) -> Vec<Scene> {
+        if self.others {
+            return self.was.clone();
+        }
+        let find = |all: &[Scene], id: &str| all.iter().find(|s| s.id == id).cloned();
+        for scene in &mut scenes {
+            let (Some(was), Some(left)) = (find(&self.was, &scene.id), find(&self.left, &scene.id)) else { continue };
+            if *scene == left {
+                *scene = was;
+            } else if let (Some(dusk), Some(was)) = (&mut scene.dusk, was.dusk) {
+                dusk.except.extend(was.except.into_iter().filter(|id| find(&self.left, id).is_none()));
+            }
+        }
+        for (at, was) in self.was.iter().enumerate().filter(|(_, was)| find(&self.left, &was.id).is_none()) {
+            scenes.insert(at.min(scenes.len()), was.clone());
+        }
+        scenes
+    }
 }
 
 /// Apps that a scene would close, before anything has changed.
@@ -211,6 +255,11 @@ pub struct App {
     run: Option<Run>,
     /// What the last switch left out, until the popup closes.
     skipped: Vec<String>,
+    /// A way back that couldn't be gone to its end, such as with a headset that's off. It can be tried again until something else is
+    /// switched, or until the program ends.
+    again: Option<scene::Back>,
+    /// From a file, for once the switch that's going on is over.
+    loaded: Option<Vec<Scene>>,
     /// Those that wouldn't close, until someone says what to do about it.
     still: Vec<scene::App>,
     /// They haven't been asked to close yet, as the scene came by itself.
@@ -270,6 +319,10 @@ pub struct App {
     /// It's fading, and then it's hidden.
     leaving: Option<Instant>,
     size: Vec2,
+    /// How much smaller everything is than it should be, as the settings wouldn't fit otherwise. Usually 1.
+    fitted: f32,
+    /// Tests have a screen of their own.
+    room: fn(Window) -> Option<(i32, i32)>,
     updates: renew::Updates,
     /// It has let go of the keys and the monitors for a new version that's starting.
     lent: bool,
@@ -379,17 +432,30 @@ impl App {
         }
         platform::set_anchor(app.kept.anchor);
         platform::set_icon(tray_picture(), if demo { "Scenes demo" } else { NAME }.into());
+        // What's typed is kept before it stops, should another start of it or Windows ask for that.
+        let (tell_quit, quit_waker) = (tell.clone(), cc.egui_ctx.clone());
+        popup::ending::before_leaving(move || {
+            let _ = tell_quit.send(Event::Quit);
+            quit_waker.request_repaint();
+            // Should the app not get to it, it still stops.
+            std::thread::sleep(Duration::from_secs(3));
+        });
         let waker = cc.egui_ctx.clone();
         platform::start_shell(window, move |event| {
             let _ = tell.send(event);
             waker.request_repaint();
         });
+        if !demo && disk::unread(&Kept::file(&app.folder)) {
+            app.notify("Your scenes can’t be read yet".into(), "Another program has their file open. They’re back as soon as it lets go.".into());
+        }
+        app.wait_for_files();
         if quietly {
             app.hushed = true;
             window.hide_once_drawn();
         } else {
             motion::settle(app.kept.still);
             (app.unseen, app.open) = (false, true);
+            app.look_along();
             motion::begin(&cc.egui_ctx, opening());
             // Windows may have given the focus to nobody.
             platform::watch();
@@ -415,6 +481,8 @@ impl App {
             settings: None,
             run: None,
             skipped: Vec::new(),
+            again: None,
+            loaded: None,
             still: Vec::new(),
             unasked: false,
             question: None,
@@ -452,6 +520,8 @@ impl App {
             linger: None,
             leaving: None,
             size: Vec2::ZERO,
+            fitted: 1.0,
+            room: Window::room,
         }
     }
 
@@ -465,6 +535,7 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Opened { menu } => {
+                    self.read_late();
                     if self.leaving.take().is_some() {
                         self.put_away();
                     }
@@ -540,8 +611,12 @@ impl App {
                 }
                 Found::Came(id, when) => self.came(&id, when),
                 Found::Over(now) => self.ended(now),
+                Found::Free => {
+                    self.read_late();
+                }
                 Found::Saved(Ok(())) => self.toast = Some(Toast::good("Saved")),
                 Found::Saved(Err(why)) | Found::Loaded(Err(why)) => self.say(why),
+                Found::Loaded(Ok(scenes)) if self.run.is_some() => self.loaded = Some(scenes),
                 Found::Loaded(Ok(scenes)) => self.replace(scenes, "Scenes loaded"),
             }
         }
@@ -580,11 +655,61 @@ impl App {
         });
     }
 
-    fn keep(&mut self) {
-        // A new version that's starting has the files to itself.
-        if self.lent {
+    fn files(&self) -> [PathBuf; 3] {
+        [Kept::file(&self.folder), Now::file(&self.folder), Night::file(&self.folder)]
+    }
+
+    /// Looks now and then whether what couldn't be read at the start can be, until it can. Usually there's nothing to wait for.
+    fn wait_for_files(&self) {
+        let files = self.files();
+        if !files.iter().any(|file| disk::unread(file)) {
             return;
         }
+        self.ask(move |_, tell| {
+            while files.iter().any(|file| disk::unread(file)) {
+                std::thread::sleep(FREE);
+                tell(Found::Free);
+            }
+        });
+    }
+
+    /// Takes over what couldn't be read at the start, if it can be by now. What was in the files counts, and not what stood in for it.
+    /// True if the scenes are others now.
+    fn read_late(&mut self) -> bool {
+        // What's going on now writes things down itself.
+        if self.run.is_some() || self.lent {
+            return false;
+        }
+        let [scenes, now, night] = self.files().map(|file| disk::back(&file));
+        if now {
+            self.now = Now::load(&self.folder);
+        }
+        if night {
+            let mut night = hold(&self.night);
+            let active = night.active.take();
+            *night = Night::load(&self.folder);
+            night.active = active;
+        }
+        if scenes {
+            self.kept = Kept::load(&self.folder);
+            if !self.open {
+                platform::set_anchor(self.kept.anchor);
+            }
+            self.question = None;
+            self.toast = Some(Toast::good("Your scenes are back"));
+        }
+        if scenes || now || night {
+            self.listen();
+        }
+        scenes
+    }
+
+    fn keep(&mut self) {
+        // A new version that's starting has the files to itself.
+        if self.lent || self.read_late() {
+            return;
+        }
+        self.toast.take_if(|toast| matches!(&toast.undo, Some(Undo::All(gone)) if gone.late(&self.kept.scenes)));
         if let Err(why) = self.kept.save(&self.folder) {
             self.say(format!("Not saved. {why}"));
         }
@@ -617,7 +742,7 @@ impl App {
             self.keep_now();
         }
         let scenes: Vec<Scene> = self.kept.scenes.iter().filter(|s| s.watches()).cloned().collect();
-        let watched = Watched { scenes, end: self.now.timed.as_ref().filter(|t| t.until.is_some()).cloned() };
+        let watched = Watched { scenes, end: self.now.timed.as_ref().filter(|t| t.until.is_some()).cloned(), held: false };
         if self.watcher.is_none() {
             if watched.scenes.is_empty() {
                 return;
@@ -671,7 +796,7 @@ impl App {
         let Some(scene) = self.kept.scene(id) else { return };
         // It may have been told off while the word was on its way. And an app that a scene has just opened isn't a reason to leave it.
         let ours = |app: &scene::App| self.ours.as_ref().is_some_and(|(apps, when)| when.elapsed() < Duration::from_secs(60) && apps.iter().any(|one| one.same(app)));
-        let wanted = scene.at.is_some() || scene.starts.as_ref().is_some_and(|app| !ours(app));
+        let wanted = if when.is_some() { scene.at.is_some() } else { scene.starts.as_ref().is_some_and(|app| !ours(app)) };
         if wanted && self.now.active.as_deref() != Some(id) {
             (self.slowly, self.when) = (true, when);
             self.quietly_to(id, Closing::AskAfter);
@@ -771,11 +896,16 @@ impl App {
 
     /// Other scenes in place of all of these, with a way back.
     fn replace(&mut self, scenes: Vec<Scene>, words: &str) {
-        if self.run.is_some() || scenes.is_empty() {
+        if self.run.is_some() {
+            return self.say("Not while it’s switching");
+        }
+        if scenes.is_empty() {
             return;
         }
+        self.again = None;
         self.arrive(&scenes);
-        let undo = Undo::All(std::mem::replace(&mut self.kept.scenes, scenes), self.now.clone());
+        let others = !scenes.iter().all(|s| self.kept.scenes.contains(s));
+        let (was, now) = (std::mem::replace(&mut self.kept.scenes, scenes), self.now.clone());
         // A new scene may get the id of one that went, and isn't left out of anything.
         let ids: Vec<String> = self.kept.scenes.iter().map(|s| s.id.clone()).collect();
         self.kept.scenes.iter_mut().filter_map(|s| s.dusk.as_mut()).for_each(|dusk| dusk.except.retain(|id| ids.contains(id)));
@@ -793,7 +923,8 @@ impl App {
             timed.back.scene.take_if(|id| self.kept.scene(id).is_none());
         }
         self.keep_now();
-        self.toast = Some(Toast::new(words).with(undo));
+        let left = self.kept.scenes.clone();
+        self.toast = Some(Toast::new(words).with(Undo::All(Box::new(Gone { was, now, left, others }))));
         self.keep();
     }
 
@@ -810,7 +941,9 @@ impl App {
         match toast.undo.take() {
             None => return,
             Some(Undo::One(was)) => return self.put_back(*was),
-            Some(Undo::All(scenes, now)) => {
+            Some(Undo::All(gone)) => {
+                let scenes = gone.with(self.kept.scenes.clone());
+                let now = gone.now;
                 // A scene that was switched to since then is still the one that's on.
                 if self.now.active.is_none() {
                     self.now = now;
@@ -867,7 +1000,8 @@ impl App {
     // ------------------------------------------------------------ switching
 
     fn start(&mut self, job: Job) {
-        if self.run.is_some() || self.lent {
+        // What this was about may not be there any more.
+        if self.run.is_some() || self.lent || self.read_late() {
             return;
         }
         let id = match &job {
@@ -878,6 +1012,7 @@ impl App {
         };
         let after = matches!(&job, Job::Scene(_, Closing::AskAfter));
         let back = matches!(&job, Job::Back(_) | Job::Over(..));
+        let way = if let Job::Back(back) = &job { Some(back.clone()) } else { None };
         let over = if let Job::Over(_, name) = &job { Some(name.clone()) } else { None };
         let puts = matches!(&job, Job::Scene(scene, _) if scene.puts && !scene.windows().is_empty());
         // The last one may have left these where it ended.
@@ -943,7 +1078,8 @@ impl App {
             }
         });
         (self.skipped, self.still, self.unasked, self.question, self.quietly) = (Vec::new(), Vec::new(), false, None, false);
-        self.run = Some(Run { id, step: None, after, back, puts, over, news });
+        self.again = None;
+        self.run = Some(Run { id, step: None, after, back, way, puts, over, news });
     }
 
     fn switch_to(&mut self, id: &str) {
@@ -957,7 +1093,7 @@ impl App {
     }
 
     fn go_back(&mut self) {
-        if let Some(back) = self.now.back.clone() {
+        if let Some(back) = self.now.back.clone().or_else(|| self.again.clone()) {
             self.start(Job::Back(back));
         }
     }
@@ -987,7 +1123,7 @@ impl App {
         let after = self.run.as_ref().is_some_and(|run| run.after);
         let back = self.run.as_ref().is_some_and(|run| run.back);
         let puts = self.run.as_ref().is_some_and(|run| run.puts);
-        let over = self.run.as_mut().and_then(|run| run.over.take());
+        let (over, way) = self.run.as_mut().map_or((None, None), |run| (run.over.take(), run.way.take()));
         let went_to = self.run.take().and_then(|run| run.id).filter(|_| self.quietly);
         match end {
             Ok((outcome, now)) => {
@@ -996,6 +1132,7 @@ impl App {
                     self.keep_now();
                 }
                 (self.skipped, self.still) = (outcome.skipped, outcome.still);
+                self.again = way.filter(|_| !self.skipped.is_empty());
                 self.unasked = after && !self.still.is_empty();
                 self.ours = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).map(|s| (s.opens.clone(), Instant::now()));
             }
@@ -1003,6 +1140,12 @@ impl App {
         }
         self.tend();
         self.watch();
+        if let Some(scenes) = self.loaded.take() {
+            let again = self.again.take();
+            self.replace(scenes, "Scenes loaded");
+            // The way back may lead to a scene that's still there.
+            self.again = again.filter(|back| back.scene.as_ref().is_none_or(|id| self.kept.scene(id).is_some()));
+        }
         if self.settings.is_some() {
             self.look_around();
         }
@@ -1048,7 +1191,7 @@ impl App {
 
     /// What the button that undoes the last switch says.
     fn back_says(&self) -> Option<String> {
-        let back = self.now.back.as_ref()?;
+        let Some(back) = self.now.back.as_ref() else { return self.again.is_some().then(|| "Try again".into()) };
         let scene = back.scene.as_ref().filter(|id| self.now.active.as_ref() != Some(id)).and_then(|id| self.kept.scene(id));
         Some(scene.map_or_else(|| "Go back".into(), |scene| format!("Go back to {}", scene.name)))
     }
@@ -1077,7 +1220,7 @@ impl App {
         if starts {
             self.set_keys(&[]);
             if let Some(watcher) = &self.watcher {
-                let _ = watcher.send(Watched::default());
+                let _ = watcher.send(Watched { held: true, ..Default::default() });
             }
             self.bring_day();
             self.keeper = None;
@@ -1184,13 +1327,28 @@ impl App {
         }
     }
 
+    /// On a low screen all of the settings are drawn smaller, or their lower part would be out of reach. False if this frame is still
+    /// the size it was.
+    fn fit(&mut self, ctx: &egui::Context) -> bool {
+        let dots = SETTINGS * ctx.pixels_per_point() / self.fitted;
+        let room = if self.settings.is_some() { (self.room)(self.window) } else { None };
+        let fitted = room.map_or(1.0, |(wide, high)| (wide as f32 / dots.x).min(high as f32 / dots.y).min(1.0));
+        if (fitted - self.fitted).abs() < 0.001 {
+            return true;
+        }
+        ctx.set_zoom_factor(ctx.zoom_factor() / self.fitted * fitted);
+        self.fitted = fitted;
+        false
+    }
+
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         notice::drawn(&ctx);
         self.fetch_icons();
+        let fits = self.fit(&ctx);
         if self.settings.is_some() {
             self.draw_settings(ui);
-            if self.settings.is_some() {
+            if self.settings.is_some() && fits {
                 let size = (SETTINGS * ctx.pixels_per_point()).round();
                 self.window.centre((size.x as i32, size.y as i32));
             }
@@ -1262,7 +1420,7 @@ impl App {
             self.size = size;
             ctx.request_repaint();
         }
-        if !self.hushed {
+        if !self.hushed && fits {
             self.window.place(Some((size.x as i32, size.y as i32)));
         }
     }
