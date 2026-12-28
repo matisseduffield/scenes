@@ -247,7 +247,7 @@ impl App {
         if icon_button(ui, close, 30.0, Icon::Cross, "Close").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) && !self.step_back() {
             self.close();
         }
-        self.draw_toast(ui, room);
+        self.draw_toast(ui, room, true);
     }
 
     /// Escape closes what's open on a page first. False if there was nothing.

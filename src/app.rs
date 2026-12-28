@@ -1086,7 +1086,7 @@ impl App {
                 Page::Menu => self.menu(ui, sheet),
                 Page::Main => self.main(ui, sheet),
             }
-            self.draw_toast(ui, sheet);
+            self.draw_toast(ui, sheet, false);
             if self.leaving.is_some() {
                 // Nothing on it can be pressed any more.
                 ui.interact(sheet, Id::unique("leaving"), Sense::click_and_drag());
@@ -1107,7 +1107,8 @@ impl App {
         }
     }
 
-    fn draw_toast(&mut self, ui: &egui::Ui, area: Rect) {
+    /// At the bottom of the popup, and beside the title of the settings: the rows there reach down to its edge.
+    fn draw_toast(&mut self, ui: &egui::Ui, area: Rect, up: bool) {
         let Some(toast) = &self.toast else { return };
         #[allow(non_snake_case)]
         let LONG: f32 = if toast.undo.is_some() || toast.not_now { 9.0 } else { 5.0 };
@@ -1120,6 +1121,8 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_secs_f32((left - Toast::OUT).max(0.016)));
         let there = if motion::calm() { 1.0 } else { motion::ease(gone / 0.14).min(left / Toast::OUT).clamp(0.0, 1.0) };
         let over = toast.over.is_some();
+        let away = 4.0 * (1.0 - there);
+        let middle = |high: f32| pos2(area.center().x, if up { area.top() + 33.0 - away } else { area.bottom() - 14.0 - high / 2.0 + away });
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(there);
         // What's undone is gone by now, but it still says so on its way out.
@@ -1128,7 +1131,7 @@ impl App {
             let words = layout(&painter, &toast.words, bold(13.0), 260.0, TEXT);
             let wide = button_width(ui, says, false);
             let size = vec2(words.size().x + wide + 34.0, 42.0);
-            let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 14.0 - size.y / 2.0 + 4.0 * (1.0 - there)), size);
+            let rect = Rect::from_center_size(middle(size.y), size);
             painter.add(look::SHADOW.as_shape(rect, round(13.0)));
             painter.rect(rect, round(13.0), RAISED, Stroke::new(1.0, white(26)), egui::StrokeKind::Inside);
             painter.galley(pos2(rect.left() + 16.0, rect.center().y - words.size().y / 2.0), words, TEXT);
@@ -1148,11 +1151,11 @@ impl App {
             return;
         }
         let ink = if toast.good { TEXT } else { WARM };
-        let mut job = egui::text::LayoutJob::simple(toast.words.clone(), bold(13.0), ink, area.width() - 56.0);
+        let mut job = egui::text::LayoutJob::simple(toast.words.clone(), bold(13.0), ink, if up { 340.0 } else { area.width() - 56.0 });
         job.halign = egui::Align::Center;
         let galley = painter.layout_job(job);
         let size = galley.size() + vec2(30.0, 17.0);
-        let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 14.0 - size.y / 2.0 + 4.0 * (1.0 - there)), size);
+        let rect = Rect::from_center_size(middle(size.y), size);
         painter.add(look::SHADOW.as_shape(rect, round(12.0)));
         painter.rect(rect, round(12.0), RAISED, Stroke::new(1.0, white(26)), egui::StrokeKind::Inside);
         painter.galley(pos2(rect.center().x, rect.center().y - galley.size().y / 2.0), galley, ink);

@@ -462,3 +462,25 @@ fn a_dimming_time_that_is_being_typed_counts_when_another_scene_is_opened() {
     screen.settle();
     assert_eq!(kept(&screen, "night").dusk.unwrap().from, 1320);
 }
+
+/// The rows reach down to the bottom of the settings, so a message there would hide one of them.
+#[test]
+fn a_message_covers_nothing_in_the_settings() {
+    for part in ["Sound and apps", "Screens"] {
+        let mut screen = page("play");
+        screen.press(part);
+        screen.settle();
+        for undo in [false, true] {
+            let words = "Screens copied from Work";
+            let since = Instant::now() - Duration::from_millis(500);
+            screen.app.toast = Some(Toast { since, undo: undo.then(|| Undo::All(screen.app.kept.scenes.clone(), screen.app.now.clone())), ..Toast::new(words) });
+            screen.frame(Vec::new());
+            let own = ["Undo", words].map(|own| screen.texts.iter().rfind(|(t, _)| t == own).map(|(_, place)| place.expand2(vec2(15.0, 8.5))));
+            let under: Vec<_> = screen.texts.iter().filter(|(t, place)| t != words && t != "Undo" && own.iter().flatten().any(|own| place.intersects(*own))).collect();
+            assert!(own[1].is_some() && own[0].is_some() == undo && under.is_empty(), "{part}: {under:?}");
+            // A row can also have a switch or a picture there, so it has to be above all of them.
+            let tabs = screen.texts.iter().find(|(t, _)| t == part).unwrap().1.top();
+            assert!(own.iter().flatten().all(|own| own.bottom() < tabs), "{part}: {own:?} is below {tabs}");
+        }
+    }
+}
