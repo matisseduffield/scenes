@@ -63,7 +63,7 @@ impl Screen {
     pub fn hold(&mut self, id: &str, step: Step) {
         let (send, news) = mpsc::channel();
         self.held = Some(send);
-        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, puts: false, news });
+        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, puts: false, over: None, news });
         self.wait(0.8);
     }
 
@@ -77,7 +77,7 @@ impl Screen {
         self.held = Some(send);
         motion::jump(&self.ctx, progress(), 0.0);
         forget_words(&self.ctx, step_words());
-        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, puts: false, news });
+        self.app.run = Some(Run { id: Some(id.into()), step: Some(step), after: false, back: false, puts: false, over: None, news });
     }
 
     pub fn step(&mut self, step: Step) {
@@ -241,7 +241,7 @@ fn a_click_switches_and_the_pill_goes_back() {
     assert_eq!((screen.pc.world().on, screen.pc.world().sound.main), (1, "game".into()));
     screen.press("Go back to Play");
     screen.settle();
-    assert_eq!(screen.app.now, Now { active: Some("play".into()), back: None });
+    assert_eq!(screen.app.now, Now { active: Some("play".into()), back: None, timed: None });
     assert_eq!(screen.pc.world().on, 2);
     assert_eq!(screen.pc.world().volumes[1], ("game".into(), 80), "as Play had it");
     assert_eq!(Now::load(&screen.folder), screen.app.now);
@@ -523,9 +523,9 @@ fn a_scene_that_comes_by_itself_closes_nothing_and_asks_afterwards() {
     let mut screen = Screen::new(1.0);
     // Even if it needn't ask when a card is pressed.
     screen.app.kept.ask = false;
-    screen.app.kept.scenes[2].at = Some(scene::At { minute: 0, days: 1 });
+    screen.app.kept.scenes[2].at = Some(scene::At { minute: 0, days: 1, until: None });
     screen.pc.change(|w| w.open = vec!["Steam".into()]);
-    screen.app.came("night");
+    screen.app.came("night", None);
     screen.settle();
     assert_eq!(screen.app.now.active.as_deref(), Some("night"));
     assert!(screen.pc.world().open.contains(&"Steam".into()) && !screen.log().contains(&"ask Steam".into()));
@@ -542,12 +542,12 @@ fn the_message_is_only_there_if_it_was_asked_for() {
     for tell in [false, true] {
         let mut screen = Screen::new(1.0);
         screen.app.kept.tell = tell;
-        screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1 });
-        screen.app.came("play");
+        screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1, until: None });
+        screen.app.came("play", None);
         screen.settle();
         assert_eq!(screen.log().contains(&"message Play is on: Switched by itself".into()), tell);
         let many = screen.log().len();
-        screen.app.came("play");
+        screen.app.came("play", None);
         screen.settle();
         assert_eq!(screen.log().len(), many, "it's on already");
     }
@@ -560,7 +560,7 @@ fn an_app_that_a_scene_has_just_opened_does_not_bring_another_one() {
     screen.open(false);
     screen.press("Play");
     screen.settle();
-    screen.app.came("work");
+    screen.app.came("work", None);
     screen.settle();
     assert_eq!(screen.app.now.active.as_deref(), Some("play"));
 }
@@ -568,7 +568,7 @@ fn an_app_that_a_scene_has_just_opened_does_not_bring_another_one() {
 #[test]
 fn the_watcher_runs_and_the_time_brings_the_scene() {
     let mut screen = Screen::new(1.0);
-    screen.app.kept.scenes[0].at = Some(scene::At { minute: 12 * 60 + 1, days: 0x7F });
+    screen.app.kept.scenes[0].at = Some(scene::At { minute: 12 * 60 + 1, days: 0x7F, until: None });
     screen.app.keep();
     std::thread::sleep(Duration::from_millis(60));
     screen.pc.change(|w| w.clock.minute += 1);
@@ -655,7 +655,7 @@ fn the_rarer_options_of_a_scene_are_kept() {
     screen.wait(0.5);
     screen.scroll_down();
     screen.press("At a set time");
-    assert_eq!(night(&screen).at, Some(scene::At { minute: 1320, days: 0x7F }));
+    assert_eq!(night(&screen).at, Some(scene::At { minute: 1320, days: 0x7F, until: None }));
     screen.press("22:00");
     screen.select_all();
     screen.write("7:15 pm");
@@ -663,7 +663,7 @@ fn the_rarer_options_of_a_scene_are_kept() {
     assert!(screen.has("19:15"));
     // Without its Monday, and not a time leaves the old one.
     screen.press("M");
-    assert_eq!(night(&screen).at, Some(scene::At { minute: 1155, days: 0x7E }));
+    assert_eq!(night(&screen).at, Some(scene::At { minute: 1155, days: 0x7E, until: None }));
     screen.press("19:15");
     screen.select_all();
     screen.write("soon");
@@ -777,8 +777,8 @@ fn nothing_is_heard_unless_sounds_are_on() {
     screen.settle();
     screen.press("Go back");
     screen.settle();
-    screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1 });
-    screen.app.came("play");
+    screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1, until: None });
+    screen.app.came("play", None);
     screen.settle();
     assert_eq!(played(&screen), Vec::<String>::new());
     assert_eq!(screen.app.now.active.as_deref(), Some("play"));
@@ -815,8 +815,8 @@ fn every_moment_has_its_sound() {
     heard(&mut screen, &["Switch", "Look"]);
     // By itself it's the same, and turned right down there's nothing.
     screen.app.kept.loud = 0;
-    screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1 });
-    screen.app.came("play");
+    screen.app.kept.scenes[0].at = Some(scene::At { minute: 0, days: 1, until: None });
+    screen.app.came("play", None);
     screen.settle();
     heard(&mut screen, &[]);
 }
@@ -1067,7 +1067,7 @@ fn a_time_that_is_being_typed_is_for_its_own_scene() {
     for to in ["Work", "General"] {
         let mut screen = Screen::new(1.0);
         for (at, minute) in [(1, 1260), (2, 1320)] {
-            screen.app.kept.scenes[at].at = Some(scene::At { minute, days: 0x7F });
+            screen.app.kept.scenes[at].at = Some(scene::At { minute, days: 0x7F, until: None });
         }
         screen.settings(Screen::scene("night"));
         screen.press("Advanced options");
@@ -1106,16 +1106,16 @@ fn undoing_a_removal_also_returns_where_going_back_leads() {
 #[test]
 fn a_scene_whose_time_comes_during_a_switch_comes_after_it() {
     let mut screen = Screen::new(1.0);
-    screen.app.kept.scenes[2].at = Some(scene::At { minute: 0, days: 1 });
+    screen.app.kept.scenes[2].at = Some(scene::At { minute: 0, days: 1, until: None });
     screen.app.kept.scenes[1].starts = Some(scene::App::new("Steam", "steam.exe"));
     screen.open(false);
     screen.app.switch_to("play");
     // Steam is only there because of Play.
-    screen.app.came("work");
+    screen.app.came("work", None);
     screen.settle();
     assert_eq!(screen.app.now.active.as_deref(), Some("play"));
     screen.app.switch_to("work");
-    screen.app.came("night");
+    screen.app.came("night", None);
     screen.settle();
     screen.settle();
     assert_eq!(screen.app.now.active.as_deref(), Some("night"));
@@ -1125,7 +1125,7 @@ fn a_scene_whose_time_comes_during_a_switch_comes_after_it() {
 fn a_slider_moved_while_an_app_is_asked_again_can_still_be_undone() {
     let mut screen = Screen::new(1.0);
     let before = |bright: u8| switch::Before { bright: vec![("one".into(), bright)], ..Default::default() };
-    screen.app.now = Now { active: Some("play".into()), back: Some(Back { scene: None, before: Default::default() }) };
+    screen.app.now = Now { active: Some("play".into()), back: Some(Back { scene: None, before: Default::default() }), timed: None };
     screen.app.kept.patience = 1;
     screen.pc.change(|w| (w.open, w.stubborn, w.pace) = (vec!["Discord".into()], vec!["Discord".into()], Duration::from_millis(1)));
     screen.app.start(Job::Close(vec![scene::App::new("Discord", "discord.exe")]));

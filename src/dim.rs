@@ -4,7 +4,7 @@
 //! What a monitor had before is written down before it's first changed, and stays there until it has that back.
 
 use crate::{
-    disk,
+    disk, ending,
     glow::level,
     scene::{Kept, Scene},
     switch::{self, Before, Outcome, Step},
@@ -550,8 +550,51 @@ impl Night {
         out
     }
 
+    /// How this scene has just left what was `before`. What's still on its way counts as there.
+    pub fn left(&self, system: &mut dyn System, scene: &Scene, before: &Before) -> Before {
+        let mut left = ending::look(system, before);
+        for (id, bright) in &mut left.bright {
+            if self.moving(id) {
+                *bright = scene.level(id).unwrap_or(*bright);
+            }
+        }
+        left
+    }
+
+    /// Whether this one changes by itself, and not only stays as someone wants it.
+    fn moving(&self, id: &str) -> bool {
+        self.lamps.iter().any(|l| l.id == id && (l.glide.is_some() || !self.held()))
+    }
+
+    /// The same as `back`, once a scene is over by itself. What someone has changed since the scene `left` it stays like that.
+    pub fn over(&mut self, system: &mut dyn System, scene: Option<&str>, before: &Before, left: &Before, kept: &Kept, say: &mut dyn FnMut(Step)) -> Outcome {
+        // It may not have looked since someone chose a brightness.
+        let _ = self.step(system, &kept.timers());
+        let mut now = ending::look(system, before);
+        for (id, bright) in &mut now.bright {
+            if self.moving(id) && self.lamps.iter().any(|l| l.id == *id && l.ours(*bright)) {
+                *bright = level(&left.bright, id).unwrap_or(*bright);
+            }
+        }
+        let mut to = ending::by_itself(before, left, &now);
+        // Closed, or opened again somewhere since.
+        to.windows.retain(|place| now.windows.iter().any(|p| p.window == place.window));
+        let chosen: Vec<String> = before.bright.iter().map(|(id, _)| id).filter(|id| level(&to.bright, id).is_none()).cloned().collect();
+        to.earlier.days.retain(|(id, _)| !chosen.contains(id));
+        for lamp in self.lamps.iter_mut().filter(|l| chosen.contains(&l.id)) {
+            lamp.stay(level(&now.bright, &lamp.id).unwrap_or(lamp.to));
+            lamp.day = level(&before.earlier.days, &lamp.id).or(level(&before.bright, &lamp.id)).unwrap_or(lamp.day);
+        }
+        self.back_but(system, scene, &to, &chosen, kept, say)
+    }
+
     /// The same as `switch::back`. `scene` is the one that was on.
     pub fn back(&mut self, system: &mut dyn System, scene: Option<&str>, before: &Before, kept: &Kept, say: &mut dyn FnMut(Step)) -> Outcome {
+        self.back_but(system, scene, before, &[], kept, say)
+    }
+
+    /// Someone chose how bright the monitors in `chosen` are, so they stay like that until nobody's time is left.
+    fn back_but(&mut self, system: &mut dyn System, scene: Option<&str>, before: &Before, chosen: &[String], kept: &Kept, say: &mut dyn FnMut(Step)) -> Outcome {
         let left = std::mem::replace(&mut self.active, scene.map(str::to_owned));
         let lit = !before.bright.is_empty() || left.and_then(|id| kept.scene(&id)).is_some_and(|s| s.bright.is_some());
         let timers = kept.timers();
@@ -559,6 +602,7 @@ impl Night {
         let whose = self.whose(&timers, now);
         let mut to = before.clone();
         if whose.is_none() {
+            self.lamps.retain(|l| !chosen.contains(&l.id));
             // It was somebody's time then, and isn't any more.
             for (id, bright) in &mut to.bright {
                 *bright = level(&before.earlier.days, id).unwrap_or(*bright);
@@ -579,7 +623,7 @@ impl Night {
                     self.lamps.push(Lamp { day, ..Lamp::new(id, now_bright, now) });
                 }
                 // If it was getting darker by itself, it goes on doing that.
-                if before.earlier.held || before.earlier.days.is_empty() {
+                if !chosen.is_empty() || before.earlier.held || before.earlier.days.is_empty() {
                     self.hold(&timers, now);
                 }
             }

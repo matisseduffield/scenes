@@ -141,8 +141,8 @@ impl App {
         (settings.desk.on, settings.scroll, settings.down) = (to == 1, 0.0, false);
         settings.desk.stop_typing(ctx);
         settings.desk.unsure();
-        if settings.timing.take().is_some() {
-            forget_typing(ctx, time_box());
+        if let Some((until, _)) = settings.timing.take() {
+            forget_typing(ctx, time_box(until));
         }
         motion::jump(ctx, rolled(), 0.0);
         motion::begin(ctx, turned());
@@ -671,7 +671,7 @@ impl App {
         ui.painter().rect_filled(rect, round(9.0), white(16));
         let desk = &mut self.settings.as_mut()?.desk;
         let mine = desk.typing.as_ref().filter(|(which, _)| *which == until).map(|(_, text)| text.clone());
-        let mut text = mine.clone().unwrap_or_else(|| scene::At { minute, days: 0 }.says());
+        let mut text = mine.clone().unwrap_or_else(|| scene::At::words(minute));
         let answer = typing(ui, rect.shrink2(vec2(12.0, 0.0)), field(until), &mut text, "22:00", medium(14.5), 8);
         if answer.has_focus() || answer.changed() {
             // From one straight to the other, the first one still counts.

@@ -4,6 +4,7 @@ pub mod cues;
 pub mod dim;
 pub mod disk;
 pub mod drawing;
+pub mod ending;
 pub mod glow;
 pub mod icon;
 pub mod icons;

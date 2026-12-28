@@ -122,6 +122,10 @@ impl App {
             let on = motion::turn(ctx, answer.id.with("on"), active, motion::SMOOTH);
             if on > 0.0 {
                 named.circle_filled(pos2(name.right() + 12.0, name.center().y + 0.5), 4.0 * on, GREEN);
+                if let Some((_, end)) = self.now.ends().filter(|(id, _)| *id == scene.id) {
+                    let left = name.right() + 24.0;
+                    write(named, pos2(left, name.center().y + 0.5), &format!("until {}", scene::At::words(end.rem_euclid(1440) as u16)), medium(13.0), rect.right() - IN - left, QUIET.lerp_to_gamma(TEXT, 0.5).gamma_multiply(on));
+                }
             }
             if let Some(step) = running {
                 self.progress(ui, rect, step);

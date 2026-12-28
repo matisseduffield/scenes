@@ -7,6 +7,7 @@ One click switches the sound, the screens and the open apps for Play, Work or Ni
 - **For real:** `scenes.exe`. The first switch changes the real sound, screens and apps.
 - **Files:** `scenes.json` (the scenes) and `now.json` (what's on, and the way back).
 - **By itself:** a scene can come with keys, at a set time or when an app starts. One that comes by itself closes nothing until it's told to. With none of these in use, nothing runs in between.
+- **An end, if it's chosen:** a scene that came at its set time goes again at its end, and what it changed is as it was before. Apps stay as they are. Whatever was changed by hand meanwhile stays, and switching or going back by hand means the end does nothing. An end that was missed because the PC was off or asleep is made up for once it's on, unless it's the scene's time again by then. If a second scene comes during the first, the later one counts, and its end leads back past every scene that's over by then. Without an end a scene stays. This is in `src/ending.rs`, and what's waiting is in `now.json`.
 - A scene file (Settings, General, Advanced options) is checked before it's taken, and only opens apps that are in the Start menu.
 - Apps are asked to close, never forced. No internet, no admin.
 
