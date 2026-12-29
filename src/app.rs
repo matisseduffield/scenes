@@ -7,6 +7,7 @@ use popup::{
     platform::{self, Event, Window},
 };
 use scenes::{
+    backdrop::{self, Backdrop, Own},
     cues::Cue,
     disk,
     NAME,
@@ -39,6 +40,8 @@ use std::{
 #[cfg(test)]
 mod ending_tests;
 mod parts;
+#[cfg(test)]
+mod picture_tests;
 #[cfg(test)]
 mod pictures;
 mod popup_page;
@@ -146,7 +149,9 @@ enum Found {
     /// Files that couldn't be read at the start may be free by now.
     Free,
     Saved(Result<(), String>),
-    Loaded(Result<Vec<Scene>, String>),
+    Loaded(Result<(Vec<Scene>, Vec<Own>), String>),
+    /// For this scene. None if nobody picked one.
+    Picture(String, Option<Result<Own, String>>),
     Apps(Vec<scene::App>),
     Icon(String, Option<image::RgbaImage>),
     /// That was all of them.
@@ -169,7 +174,7 @@ struct Toast {
 struct Moving {
     texture: TextureHandle,
     dots: Vec<u8>,
-    of: (Look, [usize; 2]),
+    of: (Backdrop, [usize; 2]),
     drawn: f64,
 }
 
@@ -196,6 +201,8 @@ enum Undo {
     All(Box<Gone>),
     /// Only this one.
     One(Box<Scene>),
+    /// An own picture, where it was, and which scenes showed it how.
+    Picture(usize, Own, Vec<(String, Backdrop)>),
 }
 
 struct Gone {
@@ -301,7 +308,10 @@ pub struct App {
     /// Icons to ask Windows for, all in one go.
     wanted: Vec<scene::App>,
     fetching: bool,
-    views: HashMap<(Look, u32, u32, bool), TextureHandle>,
+    /// With the frame it was last used in.
+    views: HashMap<(Backdrop, u32, u32, bool), (TextureHandle, u64)>,
+    /// Own pictures as dots, while they're needed. One that can't be read is None.
+    photos: HashMap<String, Option<Arc<image::RgbImage>>>,
     /// The pictures that are moving now, and when each was last drawn.
     lives: HashMap<Id, Moving>,
     faces: HashMap<(String, u32), TextureHandle>,
@@ -410,7 +420,10 @@ impl App {
         let (tell, events) = mpsc::channel();
         let (folder, source) = if demo {
             let pc = Pretend::for_show();
-            pc.change(|w| w.aloud = Some(scenes::windows_system::play));
+            pc.change(|w| {
+                w.aloud = Some(scenes::windows_system::play);
+                w.picks = Some(scenes::windows_system::pick);
+            });
             (demo_folder(), Source::MadeUp(pc))
         } else {
             (platform::data_folder(), Source::Real)
@@ -508,6 +521,7 @@ impl App {
             wanted: Vec::new(),
             fetching: false,
             views: HashMap::new(),
+            photos: HashMap::new(),
             lives: HashMap::new(),
             faces: HashMap::new(),
             toast: None,
@@ -616,8 +630,11 @@ impl App {
                 }
                 Found::Saved(Ok(())) => self.toast = Some(Toast::good("Saved")),
                 Found::Saved(Err(why)) | Found::Loaded(Err(why)) => self.say(why),
-                Found::Loaded(Ok(scenes)) if self.run.is_some() => self.loaded = Some(scenes),
-                Found::Loaded(Ok(scenes)) => self.replace(scenes, "Scenes loaded"),
+                Found::Loaded(Ok((scenes, pictures))) => {
+                    self.kept.pictures.splice(0..0, pictures.into_iter().filter(|new| !self.kept.pictures.iter().any(|own| own.id == new.id)).collect::<Vec<_>>());
+                    if self.run.is_some() { self.loaded = Some(scenes) } else { self.replace(scenes, "Scenes loaded") }
+                }
+                Found::Picture(scene, own) => self.picture_came(&scene, own),
             }
         }
     }
@@ -941,6 +958,7 @@ impl App {
         match toast.undo.take() {
             None => return,
             Some(Undo::One(was)) => return self.put_back(*was),
+            Some(Undo::Picture(at, own, wore)) => return self.picture_back(at, own, wore),
             Some(Undo::All(gone)) => {
                 let scenes = gone.with(self.kept.scenes.clone());
                 let now = gone.now;
@@ -1242,52 +1260,97 @@ impl App {
 
     // ------------------------------------------------------------ pictures
 
+    /// What a scene looks like: its drawing, if its own picture isn't there or can't be read.
+    fn backdrop(&self, scene: &Scene) -> Backdrop {
+        match scene.own() {
+            Some(id) if !self.kept.pictures.iter().any(|own| own.id == id) || matches!(self.photos.get(id), Some(None)) => scene.look.into(),
+            _ => scene.backdrop(),
+        }
+    }
+
+    fn photo(&mut self, id: &str) -> Option<Arc<image::RgbImage>> {
+        let pictures = &self.kept.pictures;
+        self.photos.entry(id.to_owned()).or_insert_with(|| pictures.iter().find(|own| own.id == id).and_then(Own::pixels).map(Arc::new)).clone()
+    }
+
     /// The same, moving gently while `on`. At rest it's just that picture again, and nothing is drawn for it.
-    fn living(&mut self, painter: &Painter, rect: Rect, size: Vec2, radius: f32, look: Look, id: Id, on: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn living(&mut self, painter: &Painter, rect: Rect, size: Vec2, radius: f32, view: &Backdrop, id: Id, on: bool) {
         let ctx = painter.ctx().clone();
         let much = motion::turn(&ctx, id.with("life"), on && !motion::calm(), 0.5);
         if much <= 0.0 || motion::calm() {
             self.lives.remove(&id);
-            return self.view_of(painter, rect, size, radius, look, true);
+            return self.view_of(painter, rect, size, radius, view, true);
         }
         ctx.request_repaint_after(motion::BEAT);
         let now = ctx.input(|i| i.time);
+        let life = scenery::Life { much, at: (now % scenery::ROUND) as f32 };
+        let Backdrop::Drawn(drawing, colours) = *view else {
+            // An own picture comes a little closer, and drifts.
+            let closer = 1.0 - 0.045 * motion::ease(much);
+            let off = vec2(life.sway(5.0, 0.0), life.sway(4.0, 1.0)) * 0.016;
+            let texture = self.texture(&ctx, size, view, true);
+            return cover_part(painter, rect, round(radius), &texture, closer, off, Color32::WHITE);
+        };
         let size = (size * ctx.pixels_per_point()).round();
         let size = [size.x as usize, size.y as usize];
-        let life = scenery::Life { much, at: (now % scenery::ROUND) as f32 };
         let paint = |dots: &[u8]| egui::ColorImage::from_rgb(size, dots);
-        match self.lives.get_mut(&id).filter(|moving| moving.of == (look, size)) {
+        match self.lives.get_mut(&id).filter(|moving| moving.of.0 == *view && moving.of.1 == size) {
             // A fast screen asks more often than anyone can see.
             Some(moving) if (now - moving.drawn).abs() > 0.012 => {
-                scenery::stir(&mut moving.dots, look, size[0], size[1], 0.62, life);
+                scenery::stir(&mut moving.dots, (drawing, colours), size[0], size[1], 0.62, life);
                 moving.texture.set(paint(&moving.dots), egui::TextureOptions::LINEAR);
                 moving.drawn = now;
             }
             Some(_) => {}
             None => {
-                let dots = scenery::picture(look, size[0], size[1], 0.62, life);
+                let dots = scenery::picture((drawing, colours), size[0], size[1], 0.62, life);
                 let texture = ctx.load_texture("life", paint(&dots), egui::TextureOptions::LINEAR);
-                self.lives.insert(id, Moving { texture, dots, of: (look, size), drawn: now });
+                self.lives.insert(id, Moving { texture, dots, of: (view.clone(), size), drawn: now });
             }
         }
         cover(painter, rect, round(radius), &self.lives[&id].texture, Color32::WHITE);
     }
 
     /// A scene's picture in this box, made once for each size.
-    fn view(&mut self, painter: &Painter, rect: Rect, radius: f32, look: Look, dark: bool) {
-        self.view_of(painter, rect, rect.size(), radius, look, dark);
+    fn view(&mut self, painter: &Painter, rect: Rect, radius: f32, view: &Backdrop, dark: bool) {
+        self.view_of(painter, rect, rect.size(), radius, view, dark);
     }
 
     /// `size` is what it's made for, if the box is a little more or less just now.
-    fn view_of(&mut self, painter: &Painter, rect: Rect, size: Vec2, radius: f32, look: Look, dark: bool) {
-        let scale = painter.ctx().pixels_per_point();
-        let size = (size * scale).round();
-        let key = (look, size.x as u32, size.y as u32, dark);
-        let texture = self.views.entry(key).or_insert_with(|| {
-            let dots = scenery::picture(look, size.x as usize, size.y as usize, if dark { 0.62 } else { 0.0 }, scenery::Life::default());
-            painter.ctx().load_texture("view", egui::ColorImage::from_rgb([size.x as usize, size.y as usize], &dots), egui::TextureOptions::LINEAR)
-        });
-        cover(painter, rect, round(radius), texture, Color32::WHITE);
+    fn view_of(&mut self, painter: &Painter, rect: Rect, size: Vec2, radius: f32, view: &Backdrop, dark: bool) {
+        let texture = self.texture(painter.ctx(), size, view, dark);
+        cover(painter, rect, round(radius), &texture, Color32::WHITE);
+    }
+
+    fn texture(&mut self, ctx: &egui::Context, size: Vec2, view: &Backdrop, dark: bool) -> TextureHandle {
+        /// More than are ever in sight at once. While an own picture is moved there's a new one every frame.
+        const MANY: usize = 60;
+        let size = (size * ctx.pixels_per_point()).round();
+        let (wide, high) = (size.x.max(1.0) as usize, size.y.max(1.0) as usize);
+        let key = (view.clone(), wide as u32, high as u32, dark);
+        let frame = ctx.cumulative_frame_nr();
+        if let Some((texture, used)) = self.views.get_mut(&key) {
+            *used = frame;
+            return texture.clone();
+        }
+        let dots = match view {
+            Backdrop::Drawn(drawing, colours) => scenery::picture((*drawing, *colours), wide, high, if dark { 0.62 } else { 0.0 }, scenery::Life::default()),
+            Backdrop::Own(id, frame) => match self.photo(id) {
+                Some(photo) => backdrop::photo(&photo, *frame, wide, high, dark),
+                // From the next frame on there's a drawing.
+                None => {
+                    ctx.request_repaint();
+                    return ctx.load_texture("view", egui::ColorImage::filled([1, 1], CARD), egui::TextureOptions::LINEAR);
+                }
+            },
+        };
+        let texture = ctx.load_texture("view", egui::ColorImage::from_rgb([wide, high], &dots), egui::TextureOptions::LINEAR);
+        if self.views.len() >= MANY {
+            self.views.retain(|_, (_, used)| *used + 2 >= frame);
+        }
+        self.views.insert(key, (texture.clone(), frame));
+        texture
     }
 
     /// An app's logo, its own icon, or its first letter.
@@ -1514,6 +1577,8 @@ impl App {
         self.skipped.clear();
         self.question = None;
         self.updates.seen();
+        // What's drawn stays, so they're only needed again for another size.
+        self.photos.retain(|_, photo| photo.is_none());
     }
 
     fn open_settings(&mut self, section: settings::Section) {

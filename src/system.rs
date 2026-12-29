@@ -55,6 +55,14 @@ pub enum Trouble {
 
 pub type Done = Result<(), Trouble>;
 
+/// What a file is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Save,
+    Load,
+    Picture,
+}
+
 pub trait System: Glow + Windows {
     /// The outputs that are plugged in, also those that are switched off in Windows.
     fn outputs(&mut self) -> Vec<Output>;
@@ -99,7 +107,7 @@ pub trait System: Glow + Windows {
     /// One of the app's own sounds, on whatever plays now. It never changes what that is.
     fn play(&mut self, cue: Cue, volume: u8);
     /// Lets someone say where to save a file, or which one to open.
-    fn ask_file(&mut self, save: bool) -> Option<PathBuf>;
+    fn ask_file(&mut self, what: Ask) -> Option<PathBuf>;
 
     fn wait(&mut self, long: Duration);
 }

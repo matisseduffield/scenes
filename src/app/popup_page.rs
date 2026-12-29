@@ -29,7 +29,7 @@ impl App {
     /// The window's size, with room for the shadow.
     pub(super) fn whole(&self) -> Vec2 {
         let inside = match self.page {
-            Page::Menu => (if notice::offer(&self.updates).is_some() { 4.0 } else { 3.0 }) * OPTION + 2.0 * MARGIN,
+            Page::Menu => (if notice::offer(&self.updates).is_some() { 5.0 } else { 4.0 }) * OPTION + 2.0 * MARGIN,
             Page::News => notice::PAGE,
             Page::Main => Self::cards_high(self.kept.scenes.len().min(MANY)) + (if self.adrift() { NOTE + GAP } else { 0.0 }) + self.skipped.iter().map(|words| self.note(words).1 + GAP).sum::<f32>() + 2.0 * PAD,
         };
@@ -129,7 +129,7 @@ impl App {
         let down = if can { pushed(ctx, &answer) } else { 0.0 };
         let grown = rect.expand(1.5 * lit - 2.5 * down);
         let alive = self.open && ctx.input(|i| i.focused) && (can && answer.hovered() || running.is_some());
-        self.living(painter, grown, rect.size(), CORNER, scene.look, answer.id, alive);
+        self.living(painter, grown, rect.size(), CORNER, &self.backdrop(scene), answer.id, alive);
         glow(painter, grown, CORNER, 16, lit);
         let busy = motion::turn(ctx, answer.id.with("busy"), running.is_some(), motion::SMOOTH);
         let hush = motion::turn(ctx, answer.id.with("asks"), asks, motion::SMOOTH);
@@ -290,7 +290,7 @@ impl App {
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
         let offer = notice::offer(&self.updates);
         let first = offer.iter().map(|words| (0, (Icon::Get, BLUE, words.as_str(), None)));
-        let rest = [(Icon::Sliders, ORANGE, "Settings", None), (Icon::Windows, BLUE, "Start with Windows", Some(self.along)), (Icon::Power, RED, "Quit Scenes", None)];
+        let rest = [(Icon::Sliders, ORANGE, "Settings", None), (Icon::Plus, VIOLET, "New scene", None), (Icon::Windows, LEAF, "Start with Windows", Some(self.along)), (Icon::Power, RED, "Quit Scenes", None)];
         for (at, (what, (icon, colour, words, on))) in first.chain((1..).zip(rest)).enumerate() {
             let rect = Rect::from_min_size(sheet.min + vec2(MARGIN, MARGIN + at as f32 * OPTION), vec2(WIDTH - 2.0 * MARGIN, OPTION));
             let answer = press(ui, rect, Id::unique(("choice", what)), words);
@@ -312,7 +312,11 @@ impl App {
                         let scene = self.now.active.clone().filter(|id| self.kept.scene(id).is_some()).unwrap_or_else(|| self.kept.scenes[0].id.clone());
                         self.open_settings(settings::Section::Scene(scene));
                     }
-                    2 => self.flip_along(),
+                    2 => {
+                        self.open_settings(settings::Section::Scene(self.kept.scenes[0].id.clone()));
+                        self.new_scene();
+                    }
+                    3 => self.flip_along(),
                     _ => self.quit(),
                 }
             }

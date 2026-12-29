@@ -1,5 +1,6 @@
 //! Everything about scenes that can be tested without a window.
 
+pub mod backdrop;
 pub mod cues;
 pub mod dim;
 pub mod disk;

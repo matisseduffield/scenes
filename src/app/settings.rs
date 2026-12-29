@@ -1,9 +1,10 @@
 //! The settings: an ordinary window with a sidebar. A scene has its picture across the top and what it does on cards below.
 
 use super::*;
-use scenes::system::Kind as Plays;
+use scenes::system::{Ask, Kind as Plays};
 
 mod desk;
+pub(super) mod picture;
 
 const SIDE: f32 = 184.0;
 const EDGE: f32 = 24.0;
@@ -39,13 +40,14 @@ fn round_button(ui: &egui::Ui, middle: Pos2, icon: Icon, says: &str) -> bool {
     icon_button(ui, middle, 30.0, icon, says).clicked()
 }
 
-/// The scenes in a file, if it's one of ours. A scene file is a few pages at most.
-fn load(path: &std::path::Path) -> Result<Vec<Scene>, String> {
+/// The scenes in a file, if it's one of ours. A scene file is a few pages at most, and the pictures that come along.
+fn load(path: &std::path::Path) -> Result<(Vec<Scene>, Vec<Own>), String> {
     let long = std::fs::metadata(path).map_err(|why| why.to_string())?.len();
-    if long > 1_000_000 {
+    if long > 60_000_000 {
         return Err("That isn’t a Scenes file".into());
     }
-    Kept::import(&std::fs::read(path).map_err(|why| why.to_string())?).map_err(str::to_owned)
+    let bytes = std::fs::read(path).map_err(|why| why.to_string())?;
+    Ok((Kept::import(&bytes).map_err(str::to_owned)?, Kept::import_pictures(&bytes)))
 }
 
 /// What an output looks like, on a coloured tile.
@@ -103,6 +105,13 @@ pub struct Settings {
     /// Whether taking the scene away has been asked about.
     sure: bool,
     picking: Option<Pick>,
+    /// The page for what the scene looks like, whether its picture is being moved or has been, and how many are on their way.
+    dressing: bool,
+    /// Counts how often that page was opened, so that nothing on it begins where it was the last time.
+    dressed: usize,
+    held: Option<picture::Held>,
+    unkept: bool,
+    coming: usize,
     choosing: Option<Choice>,
     /// Waiting for a scene's keys, with what was wrong with the last ones.
     recording: Option<String>,
@@ -111,8 +120,8 @@ pub struct Settings {
     search: String,
     naming: Option<Naming>,
     ghost: Option<Ghost>,
-    /// The picture that was there before this page.
-    before: Option<Look>,
+    /// The picture that's under this page while it comes in: the one that was there, or its own if there was none.
+    before: Option<Backdrop>,
     /// The time that was last seen, for when its row goes.
     clock: Option<scene::At>,
     /// The part about screens.
@@ -153,7 +162,7 @@ fn faded(painter: &Painter, there: f32) -> Painter {
 enum Ghost {
     /// On the card with this title, this far from its corner.
     App(&'static str, scene::App, Vec2),
-    Scene(Look, String, f32),
+    Scene(Backdrop, String, f32),
 }
 
 fn ghosts() -> Id {
@@ -178,7 +187,7 @@ fn search_box() -> Id {
 
 impl Settings {
     pub fn at(section: Section) -> Self {
-        Self { section, scroll: 0.0, left_at: 0.0, advanced: false, down: false, sure: false, picking: None, choosing: None, recording: None, timing: None, search: String::new(), naming: None, ghost: None, before: None, clock: None, desk: Default::default() }
+        Self { section, scroll: 0.0, left_at: 0.0, advanced: false, down: false, sure: false, picking: None, dressing: false, dressed: 0, held: None, unkept: false, coming: 0, choosing: None, recording: None, timing: None, search: String::new(), naming: None, ghost: None, before: None, clock: None, desk: Default::default() }
     }
 
     pub fn recording(&self) -> bool {
@@ -188,7 +197,12 @@ impl Settings {
     /// Something's being typed or chosen that isn't kept yet.
     pub fn in_use(&self) -> bool {
         let typing = self.timing.is_some() || self.naming.is_some() || self.desk.in_use();
-        typing || self.recording() || self.picking.is_some() || self.choosing.is_some() || self.sure
+        typing || self.recording() || self.picking.is_some() || self.choosing.is_some() || self.sure || self.held.is_some() || self.coming > 0
+    }
+
+    /// There's a list or the page for its picture where the scene's page would be.
+    fn covered(&self) -> bool {
+        self.picking.is_some() || self.choosing.is_some() || self.dressing
     }
 
     /// Starts a page from its top.
@@ -214,12 +228,12 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         self.sidebar(ui, all.with_max_x(SIDE));
-        let Some((section, picking, choosing)) = self.settings.as_ref().map(|s| (s.section.clone(), s.picking, s.choosing.clone())) else { return };
+        let Some((section, picking, choosing, dressing)) = self.settings.as_ref().map(|s| (s.section.clone(), s.picking, s.choosing.clone(), s.dressing)) else { return };
         let room = Rect::from_min_max(pos2(SIDE, 0.0), all.max);
         let gone = arrived(&ctx);
         // From one picture to the next without going dark in between.
-        if gone < 1.0 && picking.is_none() && choosing.is_none() && matches!(section, Section::Scene(_)) && let Some(look) = self.settings.as_ref().and_then(|s| s.before) {
-            self.view(ui.painter(), room.with_max_y(BANNER), 0.0, look, true);
+        if gone < 1.0 && picking.is_none() && choosing.is_none() && !dressing && matches!(section, Section::Scene(_)) && let Some(look) = self.settings.as_ref().and_then(|s| s.before.clone()) {
+            self.view(ui.painter(), room.with_max_y(BANNER), 0.0, &look, true);
         }
         let first = ui.painter().add(egui::Shape::Noop);
         let mut page = part(ui, room);
@@ -229,6 +243,7 @@ impl App {
             _ if choosing.is_some() => self.choose(&page, room, choosing.expect("it's there")),
             Section::Scene(id) => match (self.kept.scene(&id).cloned(), picking) {
                 (Some(scene), Some(what)) => self.pick(&mut page, room, &scene, what),
+                (Some(scene), None) if dressing => self.dress_page(&mut page, room, &scene),
                 (Some(scene), None) => {
                     banner = true;
                     self.scene_page(&mut page, room, &scene);
@@ -247,6 +262,7 @@ impl App {
         if gone < 1.0 && !banner {
             rise(ui, first, 8.0 * (1.0 - gone));
         }
+        self.take_dropped(ui, room);
         let close = pos2(all.right() - 28.0, 28.0);
         let dark = motion::turn(&ctx, Id::unique("dark cross"), banner, motion::SMOOTH);
         ui.painter().circle_filled(close, 14.0, Color32::from_black_alpha((95.0 * dark) as u8));
@@ -262,6 +278,7 @@ impl App {
         if self.question.take().is_some() {
             return true;
         }
+        let own = self.settings.as_ref().and_then(|s| self.look_of(&s.section));
         let Some(settings) = &mut self.settings else { return false };
         if settings.recording.take().is_some() {
             self.listen();
@@ -278,14 +295,20 @@ impl App {
             forget_typing(&ctx, name_box());
             return true;
         }
-        if settings.picking.take().is_some() || settings.choosing.take().is_some() {
+        if settings.picking.take().is_some() || settings.choosing.take().is_some() || std::mem::take(&mut settings.dressing) {
             settings.turn(&ctx);
+            // The lists have no picture, so the last one is that of a scene from before.
+            settings.before = own;
             // Back to where it was, and not to the top.
             settings.scroll = settings.left_at;
             motion::jump(&ctx, rolled(), settings.left_at);
             return true;
         }
         std::mem::take(&mut settings.sure) || settings.desk.unsure()
+    }
+
+    fn look_of(&self, section: &Section) -> Option<Backdrop> {
+        if let Section::Scene(id) = section { self.kept.scene(id).map(|s| self.backdrop(s)) } else { None }
     }
 
     fn go_to(&mut self, section: Section) {
@@ -295,15 +318,23 @@ impl App {
             self.listen();
         }
         let ctx = self.ctx.clone();
-        let look = |section: &Section| if let Section::Scene(id) = section { self.kept.scene(id).map(|s| s.look) } else { None };
         // One that has just been removed isn't there to ask any more, but it's on its way out.
-        let before = self.settings.as_ref().and_then(|s| look(&s.section).or(if let Some(Ghost::Scene(look, ..)) = &s.ghost { Some(*look) } else { None }));
+        let before = self.settings.as_ref().and_then(|s| if s.covered() { self.look_of(&section) } else { self.look_of(&s.section) }.or(if let Some(Ghost::Scene(look, ..)) = &s.ghost { Some(look.clone()) } else { None }));
         if let Some(settings) = &mut self.settings {
             settings.before = before;
-            (settings.section, settings.advanced, settings.picking, settings.choosing) = (section, false, None, None);
+            (settings.section, settings.advanced, settings.picking, settings.choosing, settings.dressing) = (section, false, None, None, false);
             settings.desk.close();
             settings.turn(&ctx);
         }
+    }
+
+    /// One more scene, with its name ready to be typed.
+    pub(super) fn new_scene(&mut self) {
+        let id = self.kept.add();
+        motion::begin(&self.ctx, side_id(&id).with("new"));
+        self.keep();
+        self.go_to(Section::Scene(id.clone()));
+        self.start_naming(&id);
     }
 
     fn sidebar(&mut self, ui: &egui::Ui, side: Rect) {
@@ -340,7 +371,7 @@ impl App {
                 Some(gone) => {
                     let painter = &faded(painter, 1.0 - motion::ease(gone / motion::QUICK));
                     let rect = place(y + top);
-                    self.view(painter, Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), vec2(30.0, 22.0)), 6.0, look, false);
+                    self.view(painter, Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), vec2(30.0, 22.0)), 6.0, &look, false);
                     write(painter, rect.left_center() + vec2(48.0, 0.0), &name, medium(14.0), 92.0, TEXT);
                 }
                 None => self.settings.as_mut().expect("it was there").ghost = None,
@@ -372,7 +403,7 @@ impl App {
             if answer.drag_stopped() {
                 self.keep();
             }
-            self.view(painter, Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), vec2(30.0, 22.0)), 6.0, scene.look, false);
+            self.view(painter, Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), vec2(30.0, 22.0)), 6.0, &self.backdrop(scene), false);
             let on = motion::turn(&ctx, id.with("dot"), self.now.active.as_ref() == Some(&scene.id), motion::SMOOTH);
             painter.circle_filled(rect.right_center() - vec2(14.0, 0.0), 4.0 * on, GREEN);
         }
@@ -389,11 +420,7 @@ impl App {
             dashed(painter, tile, 6.0, white(90));
             draw(painter, tile.center(), Icon::Plus, 12.0, 1.8, QUIET);
             if clicked {
-                let id = self.kept.add();
-                motion::begin(&ctx, side_id(&id).with("new"));
-                self.keep();
-                self.go_to(Section::Scene(id.clone()));
-                self.start_naming(&id);
+                self.new_scene();
             }
         }
         painter.hline(20.0..=SIDE - 21.0, (y + 4.0).round() + 0.5, Stroke::new(1.0, white(14)));
@@ -494,7 +521,7 @@ impl App {
     fn banner(&mut self, ui: &mut egui::Ui, rect: Rect, scene: &Scene) {
         let running_here = self.run.as_ref().is_some_and(|run| run.id.as_ref() == Some(&scene.id));
         let alive = self.open && ui.input(|i| i.focused) && (ui.rect_contains_pointer(rect) || running_here);
-        self.living(ui.painter(), rect, rect.size(), 0.0, scene.look, Id::unique(("banner", &scene.id)), alive);
+        self.living(ui.painter(), rect, rect.size(), 0.0, &self.backdrop(scene), Id::unique(("banner", &scene.id)), alive);
         self.parts(ui, pos2(rect.left() + EDGE, rect.bottom() - 28.0));
         let (middle, high) = (rect.bottom() - 28.0, rect.top() + 34.0);
         let running = self.run.as_ref().map(|run| (run.id.as_ref() == Some(&scene.id), run.step.clone()));
@@ -530,6 +557,10 @@ impl App {
         if running.is_none() {
             let ui = &fade(all, motion::fresh(all.ctx(), Id::unique("banner buttons"), ask, motion::SMOOTH));
             let place = |at: f32| pos2(rect.right() - 28.0 - at * 36.0, 28.0);
+            if round_button(ui, place(3.0), Icon::Picture, "Picture") {
+                self.dress();
+                return;
+            }
             if round_button(ui, place(2.0), Icon::Copy, "Duplicate") && let Some(id) = self.kept.copy(&scene.id) {
                 motion::begin(ui.ctx(), side_id(&id).with("new"));
                 self.keep();
@@ -558,7 +589,7 @@ impl App {
         let ui = &mut fade(all, title);
         let start = pos2(rect.left() + EDGE, high);
         // The round buttons are on the same line.
-        let room = rect.width() - EDGE - 170.0;
+        let room = rect.width() - EDGE - 206.0;
         if self.settings.as_ref().and_then(|s| s.naming.as_ref()).is_some_and(|n| n.id == scene.id) {
             return self.type_name(ui, Rect::from_min_size(start - vec2(0.0, 20.0), vec2(room.min(300.0), 40.0)));
         }
@@ -873,7 +904,6 @@ impl App {
         if line(ui, row(at), Icon::Power, LEAF, "When an app starts", End::Says(says, QUIET), true).clicked() {
             self.pick_for(Pick::Starts);
         }
-        self.picture_row(ui, row(at + 1.0), scene);
     }
 
     fn keys_row(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
@@ -1063,27 +1093,6 @@ impl App {
         }
     }
 
-    fn picture_row(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
-        let painter = ui.painter();
-        painter.hline(rect.left() + 14.0..=rect.right(), rect.top(), Stroke::new(1.0, white(14)));
-        badge(painter, rect.left_center() + vec2(26.0, 0.0), Icon::Star, VIOLET, 26.0);
-        write(painter, rect.left_center() + vec2(51.0, 0.0), "Picture", medium(14.0), 200.0, TEXT);
-        for (at, look) in Look::ALL.into_iter().rev().enumerate() {
-            let tile = Rect::from_center_size(pos2(rect.right() - 13.0 - 20.0 - at as f32 * 48.0, rect.center().y), vec2(40.0, 28.0));
-            let answer = press(ui, tile, Id::unique(("picture", look)), &format!("{look:?}"));
-            let on = motion::turn(ui.ctx(), answer.id.with("on"), scene.look == look, motion::QUICK);
-            self.view(painter, tile, 7.0, look, false);
-            glow(painter, tile, 7.0, 40, near(ui.ctx(), &answer));
-            if on > 0.0 {
-                painter.rect_stroke(tile.expand(2.0), round(9.0), Stroke::new(2.0, TEXT.gamma_multiply(on)), egui::StrokeKind::Inside);
-            }
-            focused(painter, tile.expand(3.0), 10.0, &answer);
-            if answer.clicked() {
-                self.change(&scene.id, |s| s.look = look);
-            }
-        }
-    }
-
     fn remove(&mut self, id: &str) {
         // One that's being switched to isn't pulled away under it.
         if self.kept.scenes.len() < 2 || self.run.is_some() {
@@ -1093,8 +1102,9 @@ impl App {
         let name = self.kept.scene(id).map(|s| s.name.clone()).unwrap_or_default();
         let left: Vec<Scene> = self.kept.scenes.iter().filter(|s| s.id != id).cloned().collect();
         let next = left[at.min(left.len() - 1)].id.clone();
-        if let (Some(settings), Some(scene)) = (&mut self.settings, self.kept.scenes.get(at)) {
-            settings.ghost = Some(Ghost::Scene(scene.look, scene.name.clone(), at as f32 * STEP));
+        let gone = self.kept.scenes.get(at).map(|scene| Ghost::Scene(self.backdrop(scene), scene.name.clone(), at as f32 * STEP));
+        if let (Some(settings), Some(_)) = (&mut self.settings, &gone) {
+            settings.ghost = gone;
             motion::begin(&self.ctx, ghosts());
         }
         self.replace(left, &format!("{name} removed"));
@@ -1269,14 +1279,14 @@ impl App {
             if line(inner, row(rare, 5), Icon::Down, GREY, "Save scenes to a file", End::More, true).clicked() {
                 let file = self.kept.export();
                 self.ask(move |pc, tell| {
-                    if let Some(path) = pc.ask_file(true) {
+                    if let Some(path) = pc.ask_file(Ask::Save) {
                         tell(Found::Saved(scenes::disk::write(&path, &file).map_err(|why| format!("Not saved. {why}"))));
                     }
                 });
             }
             if line(inner, row(rare, 6), Icon::Folder, ORANGE, "Load scenes from a file", End::More, true).clicked() {
                 self.ask(|pc, tell| {
-                    if let Some(path) = pc.ask_file(false) {
+                    if let Some(path) = pc.ask_file(Ask::Load) {
                         tell(Found::Loaded(load(&path)));
                     }
                 });

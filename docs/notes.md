@@ -23,6 +23,15 @@ One click switches the sound, the screens and the open apps for Play, Work or Ni
 
 `popup/src/watch.rs`: a popup that Windows never gave the focus goes when someone clicks beside it or another program comes to the front. It looks only until it has the focus or is closed.
 
+## What a scene looks like
+
+The round picture button on a scene's page opens `src/app/settings/picture.rs`: one of seven drawings in nine colours, or a picture of someone's own, chosen, dropped on the window or pasted. An own one can be moved and made larger.
+
+- `src/scenery.rs` works the drawings out by formula, so they're sharp at any size. `cargo run --example look -- <file.png>` puts all of them on one sheet.
+- `src/backdrop.rs` takes own pictures in (PNG, JPG, WebP, BMP, GIF). They're read with limits and drawn anew as a JPEG of at most 1.5 million dots, so nothing else from the file is kept. Up to 13 are kept, inside `scenes.json`, so a copy of that one file has them, and a scene file has those its scenes show.
+- What's written on an own picture has to be readable, so it's darkened under that by as much as it needs. A test does it with white, yellow and light blue.
+- Versions before 0.5 show the nearest of their five drawings, and drop own pictures once they save the file.
+
 ## Screens
 
 - `src/glow.rs`: how bright each monitor is. A monitor is known by its model and its serial number, scrambled. One that's away keeps its value.

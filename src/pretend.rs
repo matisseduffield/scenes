@@ -6,7 +6,7 @@ use crate::{
     glow::{Answer, Glow, Monitor},
     places::{Area, Desk, Open, Windows},
     scene::{App, Clock, Keys},
-    system::{Done, Kind, Layout, Output, Sound, System, Trouble},
+    system::{Ask, Done, Kind, Layout, Output, Sound, System, Trouble},
 };
 use std::{
     path::PathBuf,
@@ -80,6 +80,8 @@ pub struct World {
     pub taken: Vec<Keys>,
     /// What's picked when a file is asked for.
     pub file: Option<PathBuf>,
+    /// For the demo, where a picture can really be picked.
+    pub picks: Option<fn(Ask) -> Option<PathBuf>>,
     /// Everything that was changed, in order.
     pub log: Vec<String>,
     pub waited: Duration,
@@ -140,6 +142,7 @@ impl Default for World {
             clock: Clock::new(2026, 1, 5, 12 * 60),
             taken: vec![Keys { with: Keys::CTRL | Keys::ALT, key: b'T' }],
             file: None,
+            picks: None,
             log: Vec::new(),
             waited: Duration::ZERO,
             pace: Duration::ZERO,
@@ -362,8 +365,9 @@ impl System for Pretend {
         }
     }
 
-    fn ask_file(&mut self, _: bool) -> Option<PathBuf> {
-        self.world().file
+    fn ask_file(&mut self, what: Ask) -> Option<PathBuf> {
+        let world = self.world();
+        world.picks.filter(|_| what == Ask::Picture).map_or(world.file, |pick| pick(what))
     }
 
     fn layout(&mut self) -> Option<Layout> {

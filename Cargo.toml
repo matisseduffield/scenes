@@ -3,7 +3,7 @@ members = [".", "popup", "renew"]
 
 [package]
 name = "scenes"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Sound, screens and apps for Play, Work and Night in one click"
@@ -13,8 +13,9 @@ repository = "https://github.com/matisseduffield/scenes"
 [dependencies]
 popup = { path = "popup" }
 renew = { path = "renew" }
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "glow"] }
-image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-core = "0.62"

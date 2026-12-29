@@ -6,7 +6,7 @@ use crate::{
     icon,
     scene::{App, Clock, own_file},
     windows_desk::{class, each_monitor, is_called, owner},
-    system::{Done, Kind, Layout, Output, Sound, System, Trouble},
+    system::{Ask, Done, Kind, Layout, Output, Sound, System, Trouble},
 };
 use std::{ffi::c_void, os::windows::process::CommandExt, path::PathBuf, ptr, sync::Mutex, time::Duration};
 use windows::{
@@ -364,8 +364,23 @@ pub fn play(cue: Cue, volume: u8) {
     }
 }
 
-fn ask_file(save: bool) -> windows_core::Result<PathBuf> {
-    let kinds = [COMDLG_FILTERSPEC { pszName: w!("Scenes"), pszSpec: w!("*.json") }];
+/// The same window for the demo, which has nothing else of this. Its thread may not have used any COM yet.
+pub fn pick(what: Ask) -> Option<PathBuf> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    }
+    ask_file(what).ok()
+}
+
+fn ask_file(what: Ask) -> windows_core::Result<PathBuf> {
+    let save = what == Ask::Save;
+    let pictures: Vec<String> = crate::backdrop::KINDS.iter().map(|kind| format!("*.{kind}")).collect();
+    let pictures = windows_core::HSTRING::from(pictures.join(";"));
+    let kinds = [if what == Ask::Picture {
+        COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: windows_core::PCWSTR(pictures.as_ptr()) }
+    } else {
+        COMDLG_FILTERSPEC { pszName: w!("Scenes"), pszSpec: w!("*.json") }
+    }];
     unsafe {
         // In front of the settings, if they're what's being used.
         let front = GetForegroundWindow();
@@ -374,7 +389,9 @@ fn ask_file(save: bool) -> windows_core::Result<PathBuf> {
         let over = (whose == std::process::id()).then_some(windows::Win32::Foundation::HWND(front));
         let window: IFileDialog = CoCreateInstance(if save { &FileSaveDialog } else { &FileOpenDialog }, None, CLSCTX_ALL)?;
         window.SetFileTypes(&kinds)?;
-        window.SetDefaultExtension(w!("json"))?;
+        if what != Ask::Picture {
+            window.SetDefaultExtension(w!("json"))?;
+        }
         if save {
             window.SetFileName(w!("My scenes"))?;
         }
@@ -497,8 +514,8 @@ impl System for Pc {
         play(cue, volume);
     }
 
-    fn ask_file(&mut self, save: bool) -> Option<PathBuf> {
-        ask_file(save).ok()
+    fn ask_file(&mut self, what: Ask) -> Option<PathBuf> {
+        ask_file(what).ok()
     }
 
     fn layout(&mut self) -> Option<Layout> {

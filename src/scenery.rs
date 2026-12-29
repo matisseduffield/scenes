@@ -1,7 +1,7 @@
 //! The pictures on the cards. Every shape is a formula, worked out for each dot of the screen at the size it's shown, so they are
 //! sharp at any size. Measured in heights: a point is `(across, down)` with down from 0 to 1.
 
-use crate::scene::Look;
+use crate::backdrop::{Colours, Drawing};
 
 type Rgb = [f32; 3];
 
@@ -18,14 +18,24 @@ struct Paint {
     hills: [u32; 3],
 }
 
-fn paint(look: Look) -> Paint {
-    match look {
-        Look::Play => Paint { sky: [0x3B1C7A, 0xA83E9E, 0xFF8A6B], hills: [0x7A2F8F, 0x4B2077, 0x2A1453] },
-        Look::Work => Paint { sky: [0x2F6FDB, 0x6FB1F5, 0xD8EEFF], hills: [0x5C97DE, 0x3272C4, 0x1D4F9A] },
-        Look::Night => Paint { sky: [0x0B1030, 0x1B2559, 0x3A4A8C], hills: [0x27336F, 0x182250, 0x0E1535] },
-        Look::Dawn => Paint { sky: [0xB4476B, 0xF28C6A, 0xFFDDA3], hills: [0xC65D6B, 0x8E3B5E, 0x54234A] },
-        Look::Forest => Paint { sky: [0x0F5B5A, 0x3FA183, 0xCDEBB0], hills: [0x2F8A6C, 0x1C6353, 0x0F3F3B] },
+fn paint(colours: Colours) -> Paint {
+    match colours {
+        Colours::Violet => Paint { sky: [0x3B1C7A, 0xA83E9E, 0xFF8A6B], hills: [0x7A2F8F, 0x4B2077, 0x2A1453] },
+        Colours::Sky => Paint { sky: [0x2F6FDB, 0x6FB1F5, 0xD8EEFF], hills: [0x5C97DE, 0x3272C4, 0x1D4F9A] },
+        Colours::Midnight => Paint { sky: [0x0B1030, 0x1B2559, 0x3A4A8C], hills: [0x27336F, 0x182250, 0x0E1535] },
+        Colours::Dawn => Paint { sky: [0xB4476B, 0xF28C6A, 0xFFDDA3], hills: [0xC65D6B, 0x8E3B5E, 0x54234A] },
+        Colours::Forest => Paint { sky: [0x0F5B5A, 0x3FA183, 0xCDEBB0], hills: [0x2F8A6C, 0x1C6353, 0x0F3F3B] },
+        Colours::Rose => Paint { sky: [0x8A2F63, 0xE56F98, 0xFFD0CC], hills: [0xC2527F, 0x862F5F, 0x4C1B3D] },
+        Colours::Ember => Paint { sky: [0x45121F, 0xB93A2C, 0xFFA856], hills: [0x93302D, 0x5E1C26, 0x32101B] },
+        Colours::Ice => Paint { sky: [0x23607A, 0x74B7C9, 0xE6F7F6], hills: [0x5E9FB3, 0x38768D, 0x1F4F63] },
+        Colours::Ash => Paint { sky: [0x23272E, 0x515A66, 0xA9B2BC], hills: [0x4D5762, 0x343B45, 0x1E2228] },
     }
+}
+
+/// Its sky and its hills, for a small sample of it.
+pub fn sample(colours: Colours) -> [[u8; 3]; 2] {
+    let paint = paint(colours);
+    [mix(hex(paint.sky[1]), hex(paint.sky[2]), 0.15), hex(paint.hills[1])].map(|colour| colour.map(|c| (c * 255.0) as u8))
 }
 
 /// How high the top of each hill is, `u` going from 0 to 1 across. The furthest first.
@@ -40,6 +50,11 @@ fn hill(layer: usize, u: f32) -> f32 {
 
 /// Where the planet, the sun and the moon are.
 const ORB: (f32, f32) = (0.76, 0.40);
+
+/// The settings have round buttons on the top right of their wide picture, so there everything is a little further to the left.
+fn shifted(u: f32, aspect: f32) -> f32 {
+    if aspect > 3.3 { u - 0.065 } else { u }
+}
 
 /// Across and down as parts of the picture, and how big and bright.
 const STARS: [(f32, f32, f32, f32); 16] = [
@@ -75,64 +90,69 @@ pub const ROUND: f64 = 60.0;
 
 impl Life {
     /// Goes to and fro this many times in a round, between -1 and 1.
-    fn sway(self, times: f32, from: f32) -> f32 {
+    pub fn sway(self, times: f32, from: f32) -> f32 {
         if self.much > 0.0 { self.much * (self.at / ROUND as f32 * times * std::f32::consts::TAU + from).sin() } else { 0.0 }
     }
 }
 
 /// The dots from the top left, three bytes each. `dark` is how much the left side is dimmed for what's written there.
-pub fn picture(look: Look, wide: usize, high: usize, dark: f32, life: Life) -> Vec<u8> {
+pub fn picture(of: (Drawing, Colours), wide: usize, high: usize, dark: f32, life: Life) -> Vec<u8> {
     let mut out = vec![0; wide * high * 3];
-    fill(&mut out, look, wide, high, dark, life, [0, 0, wide, high]);
+    fill(&mut out, of, wide, high, dark, life, [0, 0, wide, high]);
     out
 }
 
-/// Moves on a picture that was made with the same look, size and darkness. Only the parts that can move are worked out again.
-pub fn stir(out: &mut [u8], look: Look, wide: usize, high: usize, dark: f32, life: Life) {
+/// Moves on a picture that was made with the same drawing, colours, size and darkness. Only the parts that can move are worked out again.
+pub fn stir(out: &mut [u8], of: (Drawing, Colours), wide: usize, high: usize, dark: f32, life: Life) {
     let aspect = wide as f32 / high as f32;
     let mut boxed = |x: f32, y: f32, half: f32, tall: f32| {
         let dots = |at: f32, most: usize| (at * high as f32).clamp(0.0, most as f32) as usize;
-        fill(out, look, wide, high, dark, life, [dots(x - half, wide), dots(y - tall, high), dots(x + half, wide) + 1, dots(y + tall, high) + 1]);
+        fill(out, of, wide, high, dark, life, [dots(x - half, wide), dots(y - tall, high), dots(x + half, wide) + 1, dots(y + tall, high) + 1]);
     };
     let dot = 2.0 / high as f32;
-    let orb = ORB.0 * aspect;
-    match look {
-        Look::Play => boxed(orb, ORB.1, 0.31 + dot, 0.17 + dot),
-        Look::Night => {}
-        _ => boxed(orb, ORB.1, 0.245 + dot, 0.245 + dot),
+    let orb = shifted(ORB.0, aspect) * aspect;
+    match of.0 {
+        Drawing::Planet => boxed(orb, ORB.1, 0.31 + dot, 0.17 + dot),
+        Drawing::Moon | Drawing::City => {}
+        Drawing::Clouds | Drawing::Sun => boxed(orb, ORB.1, 0.245 + dot, 0.245 + dot),
+        // With its light on the water.
+        Drawing::Sea => boxed(orb, 0.63, 0.36 + dot, 0.37 + dot),
+        Drawing::Peaks => boxed(PEAK.0 * aspect, PEAK.1, 0.245 + dot, 0.245 + dot),
     }
-    if look == Look::Work {
+    if of.0 == Drawing::Clouds {
         for (x, y, size) in CLOUDS {
             // With room for how far they drift, and for the one that's lower on a wide picture.
             boxed(x * aspect, y + 0.05, size * 1.75 + 0.07 + dot, size + 0.05 + dot);
         }
     }
-    for (x, y, size, _) in stars(look) {
+    for (x, y, size, _) in stars(of.0) {
         boxed(x * aspect, *y, size + dot, size + dot);
     }
 }
 
-fn stars(look: Look) -> &'static [(f32, f32, f32, f32)] {
-    match look {
-        Look::Play => &STARS[..7],
-        Look::Night => &STARS[..],
+fn stars(drawing: Drawing) -> &'static [(f32, f32, f32, f32)] {
+    match drawing {
+        Drawing::Planet => &STARS[..7],
+        Drawing::Moon | Drawing::City => &STARS[..],
         _ => &[],
     }
 }
 
 /// The dots within these edges: left, top, right and bottom.
-fn fill(out: &mut [u8], look: Look, wide: usize, high: usize, dark: f32, life: Life, [left, top, right, bottom]: [usize; 4]) {
-    let paint = paint(look);
+fn fill(out: &mut [u8], of: (Drawing, Colours), wide: usize, high: usize, dark: f32, life: Life, [left, top, right, bottom]: [usize; 4]) {
+    let (drawing, colours) = of;
+    let paint = paint(colours);
     let (sky, hills) = (paint.sky.map(hex), paint.hills.map(hex));
     let deep = hills[2].map(|c| c * 0.55);
     let dot = 1.0 / high as f32;
     let aspect = wide as f32 / high as f32;
     // How much of a dot something covers whose edge is this far away.
     let cover = |far: f32| (0.5 - far / dot).clamp(0.0, 1.0);
-    let orb = (ORB.0 * aspect, ORB.1);
-    let stars = stars(look);
+    let orb = (shifted(ORB.0, aspect) * aspect, ORB.1);
+    let moon = shifted(CITY_MOON.0, aspect) * aspect;
+    let stars = stars(drawing);
     // The settings have round buttons on the top right of their wide picture. Nothing shines through those.
-    let corner = |x: f32, y: f32| aspect > 3.3 && (1.0 - x) * aspect < 0.64 && y < 0.25;
+    let corner = |x: f32, y: f32| aspect > 3.3 && (1.0 - x) * aspect < 1.36 && y < 0.5;
     // Every star twinkles in its own time, the clouds drift, the ring tips and the sun breathes.
     let stars: Vec<(f32, f32, f32, f32)> = stars.iter().enumerate().filter(|(_, (x, y, ..))| !corner(*x, *y)).map(|(at, (x, y, size, bright))| (x * aspect, *y, *size, (bright * (1.0 + 0.75 * life.sway(17.0 + (at % 5) as f32 * 3.0, at as f32 * 2.4))).min(1.0))).collect();
     let clouds = [0, 1].map(|at| (CLOUDS[at].0 * aspect + 0.07 * life.sway(7.0 + at as f32 * 2.0, at as f32 * 2.0), CLOUDS[at].1 + if aspect > 3.3 && CLOUDS[at].0 > 0.8 { 0.1 } else { 0.0 }, CLOUDS[at].2));
@@ -150,7 +170,13 @@ fn fill(out: &mut [u8], look: Look, wide: usize, high: usize, dark: f32, life: L
             (top, 1.0 / (1.0 + slope * slope).sqrt())
         })
     }).collect();
-    let (cream, light, pale) = (hex(0xFFEFC2), hex(if look == Look::Dawn { 0xFFF0C4 } else { 0xFFE08A }), hex(0xFFF6D6));
+    // The sea has only the hill in front, and mountains stand where the furthest one would be.
+    let bare = match drawing {
+        Drawing::Sea | Drawing::City => 2,
+        Drawing::Peaks => 1,
+        _ => 0,
+    };
+    let (cream, light, pale) = (hex(0xFFEFC2), hex(if colours == Colours::Dawn { 0xFFF0C4 } else { 0xFFE08A }), hex(0xFFF6D6));
     for py in top..bottom.min(high) {
         let y = (py as f32 + 0.5) * dot;
         for px in left..right.min(wide) {
@@ -170,27 +196,46 @@ fn fill(out: &mut [u8], look: Look, wide: usize, high: usize, dark: f32, life: L
             }
             let (dx, dy) = (x - orb.0, y - orb.1);
             let far = dx.hypot(dy);
-            match look {
-                Look::Play => c = planet(c, dx, dy, (sin, cos), &cover),
-                Look::Night => {
+            match drawing {
+                Drawing::Planet => c = planet(c, dx, dy, (sin, cos), &cover),
+                Drawing::Peaks => {
+                    let far = (x - PEAK.0 * aspect).hypot(y - PEAK.1);
+                    c = mix(c, pale, 0.34 * cover(far - halo));
+                    c = mix(c, light, cover(far - 0.155));
+                    c = peaks(c, x, y, aspect, (hills[0], sky[2]), &cover);
+                }
+                Drawing::City => {
+                    c = mix(c, cream, 0.16 * (1.0 - (x - moon).hypot(y - CITY_MOON.1) / 0.36).max(0.0).powi(2));
+                    c = mix(c, cream, cover((x - moon).hypot(y - CITY_MOON.1) - 0.085));
+                    c = city(c, x, y, (&sky, &hills), &cover);
+                }
+                Drawing::Sea => {
+                    c = mix(c, pale, 0.34 * (1.0 - far / 0.5).max(0.0));
+                    c = mix(c, pale, 0.34 * cover((x - orb.0).hypot(y - SUNK) - halo));
+                    c = mix(c, light, cover((x - orb.0).hypot(y - SUNK) - 0.155));
+                    if y > SHORE - dot {
+                        c = mix(c, water(x - orb.0, y, light, (&sky, &hills), life, &cover), cover(SHORE - y));
+                    }
+                }
+                Drawing::Moon => {
                     c = mix(c, cream, 0.20 * (1.0 - far / 0.42).max(0.0).powi(2));
                     // A crescent: a circle without another one that lies a bit up and to the right.
                     let moon = (far - 0.17).max(0.152 - (dx - 0.078).hypot(dy + 0.05));
                     c = mix(c, cream, cover(moon));
                 }
-                _ => {
+                Drawing::Clouds | Drawing::Sun => {
                     c = mix(c, pale, 0.34 * (1.0 - far / 0.5).max(0.0));
                     c = mix(c, pale, 0.34 * cover(far - halo));
                     c = mix(c, light, cover(far - 0.155));
                 }
             }
-            if look == Look::Work {
+            if drawing == Drawing::Clouds {
                 for (cx, cy, size) in clouds {
                     let far = cloud((x - cx) / size, (y - cy) / size) * size;
                     c = mix(c, [1.0; 3], 0.92 * cover(far));
                 }
             }
-            for (layer, colour) in hills.iter().enumerate() {
+            for (layer, colour) in hills.iter().enumerate().skip(bare) {
                 let (top, flat) = ground[px - left][layer];
                 let far = (top - y) * flat;
                 if far >= dot {
@@ -213,6 +258,88 @@ fn fill(out: &mut [u8], look: Look, wide: usize, high: usize, dark: f32, life: L
             out[at..at + 3].copy_from_slice(&c.map(|c| (c * 255.0 + grain).clamp(0.0, 255.0) as u8));
         }
     }
+}
+
+/// Where the water begins, and the middle of the sun that's going down behind it.
+const SHORE: f32 = 0.60;
+const SUNK: f32 = 0.52;
+/// The sun behind the mountains, and the moon over the city.
+const PEAK: (f32, f32) = (0.655, 0.34);
+const CITY_MOON: (f32, f32) = (0.80, 0.21);
+
+/// Darker towards the front, with the sun on it in stripes that get shorter and further apart. `x` is from the middle of the sun.
+fn water(x: f32, y: f32, light: Rgb, (sky, hills): (&[Rgb; 3], &[Rgb; 3]), life: Life, cover: &dyn Fn(f32) -> f32) -> Rgb {
+    const STRIPES: [(f32, f32, f32, f32); 6] = [(0.625, 0.165, 0.0, 0.008), (0.662, 0.125, 0.02, 0.009), (0.704, 0.135, -0.025, 0.010), (0.752, 0.085, 0.03, 0.011), (0.806, 0.095, -0.012, 0.012), (0.866, 0.05, 0.02, 0.013)];
+    let down = (y - SHORE) / (1.0 - SHORE);
+    let mut c = mix(mix(sky[1], hills[0], 0.55), hills[1], down * 1.15);
+    for (at, (middle, half, off, thick)) in STRIPES.iter().enumerate() {
+        let to = off + 0.028 * life.sway(9.0 + (at % 3) as f32 * 2.0, at as f32 * 1.7);
+        c = mix(c, light, (0.85 - 0.09 * at as f32) * cover(pill(x - to, y - middle, *half, *thick)));
+    }
+    // Two small waves on each side.
+    for (wx, wy, half) in [(-0.62, 0.70, 0.07), (-0.44, 0.80, 0.05), (0.40, 0.72, 0.05), (-0.95, 0.79, 0.06), (-1.35, 0.69, 0.05)] {
+        c = mix(c, [1.0; 3], 0.16 * cover(pill(x - wx, y - wy, half, 0.007)));
+    }
+    c
+}
+
+/// Mountains with snow on them, light on the side of the sun and darker on the other.
+fn peaks(under: Rgb, x: f32, y: f32, aspect: f32, (rock, sky): (Rgb, Rgb), cover: &dyn Fn(f32) -> f32) -> Rgb {
+    // Where the top is, how high and how steep. The furthest first.
+    const TOPS: [(f32, f32, f32); 7] = [(0.30, 0.50, 0.85), (0.60, 0.44, 0.9), (0.97, 0.38, 0.85), (0.10, 0.42, 0.8), (0.46, 0.40, 0.95), (0.86, 0.17, 1.05), (0.72, 0.36, 1.0)];
+    let mut c = under;
+    for (at, (u, top, steep)) in TOPS.iter().enumerate() {
+        let across = x - u * aspect;
+        let far = (top + across.abs() * steep - y) / (1.0 + steep * steep).sqrt();
+        let there = cover(far);
+        if there <= 0.0 {
+            continue;
+        }
+        // Those behind are more like the sky.
+        let near = mix(rock, sky, [0.45, 0.4, 0.4, 0.24, 0.18, 0.0, 0.1][at]);
+        // The ridge comes down a little crooked, and so does the edge of the snow.
+        let bend = 0.010 * ((y - top) * 40.0).sin();
+        let shade = cover(-(across - bend));
+        let rock = mix(near, mix(near, [0.0; 3], 0.24), shade);
+        let zigzag = 0.028 * (1.0 - ((across * 13.0 + at as f32 * 0.37).rem_euclid(1.0) * 2.0 - 1.0).abs() * 2.0);
+        let snow = mix(mix([1.0; 3], sky, 0.12), mix(mix([1.0; 3], sky, 0.35), rock, 0.35), shade);
+        let snowy = cover(y - (top + 0.15 * steep + zigzag));
+        c = mix(c, mix(rock, snow, snowy), there);
+    }
+    c
+}
+
+/// Two rows of houses, some of the windows lit.
+fn city(under: Rgb, x: f32, y: f32, (sky, hills): (&[Rgb; 3], &[Rgb; 3]), cover: &dyn Fn(f32) -> f32) -> Rgb {
+    let chance = |a: i32, b: i32| ((a.wrapping_mul(7349) ^ b.wrapping_mul(9151)).wrapping_mul(5_678_917).wrapping_add(a * 31 + b * 17) as u32 >> 9) % 1000;
+    let mut c = under;
+    for (layer, (wide, low, more, colour)) in [(0.135, 0.60, 0.26, mix(hills[0], sky[2], 0.12)), (0.175, 0.76, 0.30, hills[1])].into_iter().enumerate() {
+        let layer = layer as i32;
+        let which = (x / wide + layer as f32 * 0.4).floor() as i32;
+        let left = (which as f32 - layer as f32 * 0.4) * wide;
+        let top = low - more * chance(which, layer) as f32 / 1000.0;
+        let gap = if layer == 0 { 0.0 } else { 0.005 };
+        let edge = (left + gap - x).max(x - (left + wide - gap));
+        let mut far = edge.max(top - y);
+        // Some have something thin on top.
+        if chance(which, layer + 5) < 380 {
+            far = far.min(((x - left - wide / 2.0).abs() - 0.006).max(top - 0.075 - y));
+        }
+        let there = cover(far);
+        if there <= 0.0 {
+            continue;
+        }
+        let mut wall = mix(colour, [1.0; 3], 0.07 * (1.0 - (y - top) / 0.2).clamp(0.0, 1.0));
+        let (across, down) = if layer == 0 { (0.030, 0.052) } else { (0.036, 0.062) };
+        let (column, row) = (((x - left - gap) / across).floor(), ((y - top - 0.03) / down).floor());
+        if row >= 0.0 && chance(which * 13 + column as i32, row as i32 + 40 * (layer + 1)) < if layer == 0 { 330 } else { 460 } {
+            let (wx, wy) = (left + gap + (column + 0.5) * across, top + 0.03 + (row + 0.5) * down);
+            let pane = ((x - wx).abs() - across * 0.25).max((y - wy).abs() - down * 0.27).max(edge + 0.012);
+            wall = mix(wall, hex(0xFFDF94), (if layer == 0 { 0.6 } else { 0.95 }) * cover(pane));
+        }
+        c = mix(c, wall, there);
+    }
+    c
 }
 
 /// With a ring round it, tilted: the back of it goes behind.
@@ -242,9 +369,13 @@ fn planet(under: Rgb, dx: f32, dy: f32, (sin, cos): (f32, f32), cover: &dyn Fn(f
 mod tests {
     use super::*;
 
+    fn all() -> impl Iterator<Item = (Drawing, Colours)> {
+        Drawing::ALL.into_iter().zip(Colours::ALL)
+    }
+
     #[test]
     fn they_move_a_little_and_a_round_ends_where_it_began() {
-        for look in Look::ALL {
+        for look in all() {
             let at = |much, at| picture(look, 282, 92, 0.62, Life { much, at });
             let still = at(0.0, 0.0);
             assert_eq!(still, at(0.0, 17.3), "{look:?} at rest");
@@ -259,7 +390,7 @@ mod tests {
 
     #[test]
     fn only_working_out_what_moves_gives_the_same_picture() {
-        for look in Look::ALL {
+        for look in all() {
             for (wide, high) in [(282, 92), (676, 190), (564, 184)] {
                 let still = picture(look, wide, high, 0.62, Life::default());
                 let mut stirred = still.clone();
@@ -274,7 +405,7 @@ mod tests {
 
     #[test]
     fn every_picture_fills_its_size() {
-        for look in Look::ALL {
+        for look in all() {
             for (wide, high) in [(282, 92), (676, 190), (30, 22), (1, 1)] {
                 assert_eq!(picture(look, wide, high, 0.5, Life::default()).len(), wide * high * 3);
             }

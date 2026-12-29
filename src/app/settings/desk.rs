@@ -295,7 +295,7 @@ impl App {
         painter.rect_filled(Rect::from_center_size(foot + vec2(0.0, 10.0), vec2(screen.width() * 0.3, 4.0)), round(2.0), STAND);
         painter.rect_filled(screen, round(9.0), Color32::from_rgb(0x0C, 0x0D, 0x0E));
         let inner = screen.shrink(4.0);
-        self.view(painter, inner, 6.0, scene.look, false);
+        self.view(painter, inner, 6.0, &self.backdrop(scene), false);
 
         let put = motion::turn(&ctx, Id::unique(("puts", &scene.id)), scene.puts, motion::QUICK);
         // Behind words they only show where they are.
@@ -572,7 +572,7 @@ impl App {
             let answer = press(ui, tile, Id::unique(("copy from", &other.id)), &format!("Copy from {}", other.name));
             let done = ticked(ui.ctx(), answer.id);
             let painter = ui.painter();
-            self.view(painter, tile, 7.0, other.look, false);
+            self.view(painter, tile, 7.0, &self.backdrop(other), false);
             glow(painter, tile, 7.0, 40, near(ui.ctx(), &answer));
             if done > 0.0 {
                 painter.rect_filled(tile, round(7.0), Color32::from_black_alpha((120.0 * done) as u8));
@@ -655,7 +655,7 @@ impl App {
             let out = dusk.except.contains(&other.id);
             let on = motion::turn(inner.ctx(), answer.id.with("on"), out, motion::QUICK);
             let painter = inner.painter();
-            self.view(painter, tile, 7.0, other.look, false);
+            self.view(painter, tile, 7.0, &self.backdrop(other), false);
             glow(painter, tile, 7.0, 40, near(inner.ctx(), &answer));
             if on > 0.0 {
                 painter.rect_filled(tile, round(7.0), Color32::from_black_alpha((120.0 * on) as u8));

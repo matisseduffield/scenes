@@ -1,9 +1,9 @@
 //! How long a frame of a moving picture takes to work out.
-use scenes::{scene::Look, scenery::{Life, picture, stir}};
+use scenes::{backdrop::{Colours, Drawing}, scenery::{Life, picture, stir}};
 use std::time::Instant;
 
 fn main() {
-    for look in Look::ALL {
+    for look in Drawing::ALL.into_iter().zip(Colours::ALL) {
         for (wide, high) in [(282, 92), (676, 190)] {
             let from = Instant::now();
             let mut dots = picture(look, wide, high, 0.62, Life::default());

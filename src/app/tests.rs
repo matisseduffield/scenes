@@ -16,6 +16,8 @@ pub struct Screen {
     pub paper: Paper,
     pub delay: Duration,
     pub folder: PathBuf,
+    dropped: Vec<PathBuf>,
+    over: bool,
 }
 
 impl Screen {
@@ -31,7 +33,7 @@ impl Screen {
         let window = Window::of(&eframe::CreationContext::_new_kittest(ctx.clone()));
         let pc = Pretend::default();
         let app = App::with(ctx.clone(), window, folder.clone(), Source::MadeUp(pc.clone()), events);
-        Self { ctx, app, pc, tell, held: None, time: 0.0, texts: Vec::new(), paper: Paper::default(), delay: Duration::MAX, folder }
+        Self { ctx, app, pc, tell, held: None, time: 0.0, texts: Vec::new(), paper: Paper::default(), delay: Duration::MAX, folder, dropped: Vec::new(), over: false }
     }
 
     pub fn open(&mut self, menu: bool) {
@@ -104,6 +106,10 @@ impl Screen {
     pub fn frame(&mut self, events: Vec<E>) {
         self.time += 1.0 / 60.0;
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size())), time: Some(self.time), events, focused: true, ..Default::default() };
+        input.dropped_files = std::mem::take(&mut self.dropped).into_iter().map(|path| Arc::new(Dropped(path)) as egui::DroppedFileHandle).collect();
+        if self.over {
+            input.hovered_files.push(Default::default());
+        }
         input.viewports.entry(input.viewport_id).or_default().focused = Some(true);
         self.app.take_events();
         let out = self.ctx.clone().run_ui(input, |ui| self.app.draw(ui));
@@ -121,6 +127,15 @@ impl Screen {
         }
         self.paper.take(out.textures_delta, out.shapes);
         assert!(!self.texts.iter().any(|(t, _)| t.contains('🔥') || t.contains("use of")), "two things share an id: {:?}", self.words());
+    }
+
+    pub fn drop_files(&mut self, files: &[PathBuf]) {
+        self.dropped = files.to_vec();
+        self.frame(Vec::new());
+    }
+
+    pub fn hover_files(&mut self, over: bool) {
+        self.over = over;
     }
 
     pub fn point(&mut self, at: Pos2) {
@@ -218,6 +233,19 @@ impl Screen {
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
     }
 }
 
@@ -1548,7 +1576,7 @@ fn scenes_from_a_file_wait_for_the_switch_that_goes_on() {
     let one = vec![scene::Scene { name: "Reading".into(), ..screen.app.kept.scenes[2].clone() }];
     let (send, news) = mpsc::channel();
     screen.app.run = Some(Run { id: Some("night".into()), step: Some(Step::Sound), after: false, back: false, way: None, puts: false, over: None, news });
-    screen.app.finder.0.send(Found::Loaded(Ok(one))).unwrap();
+    screen.app.finder.0.send(Found::Loaded(Ok((one, Vec::new())))).unwrap();
     screen.wait(0.2);
     assert_eq!(screen.app.kept.scenes.len(), 3);
     screen.app.replace(Vec::new(), "");

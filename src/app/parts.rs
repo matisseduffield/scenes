@@ -258,10 +258,15 @@ pub fn spinner(ui: &egui::Ui, middle: Pos2, size: f32, ink: Color32) {
 
 /// Fills a rounded box with a picture, cutting off what doesn't fit its shape.
 pub fn cover(painter: &Painter, rect: Rect, radius: CornerRadius, picture: &TextureHandle, ink: Color32) {
+    cover_part(painter, rect, radius, picture, 1.0, Vec2::ZERO, ink);
+}
+
+/// The same with only this much of it, this far from its middle.
+pub fn cover_part(painter: &Painter, rect: Rect, radius: CornerRadius, picture: &TextureHandle, much: f32, off: Vec2, ink: Color32) {
     let (have, want) = (picture.resolution_vec2(), rect.size());
     let scale = (want.x / have.x).max(want.y / have.y);
-    let part = want / (have * scale);
-    let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
+    let part = want / (have * scale) * much;
+    let uv = Rect::from_center_size(pos2(0.5, 0.5) + off, part);
     painter.add(RectShape::filled(rect, radius, ink).with_texture(picture.id(), uv));
 }
 

@@ -1,6 +1,7 @@
 //! What a scene is, and the two files that are kept: the scenes themselves, and which one is on with the way back.
 
 use crate::{
+    backdrop::{Backdrop, Colours, Drawing, MOST, Own},
     dim::{Dusk, FADES},
     disk,
     ending::Timed,
@@ -24,7 +25,7 @@ pub enum Screens {
     Main,
 }
 
-/// The picture on a scene's card.
+/// The picture on a scene's card, as versions before 0.5 know it. `Scene::view` has the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Look {
     Play,
@@ -202,7 +203,10 @@ impl At {
 pub struct Scene {
     pub id: String,
     pub name: String,
+    /// What's seen if there's no `view`, or if that's an own picture that has gone.
     pub look: Look,
+    #[serde(default, deserialize_with = "maybe", skip_serializing_if = "Option::is_none")]
+    pub view: Option<Backdrop>,
     pub speaker: Speaker,
     pub volume: u8,
     pub screens: Screens,
@@ -250,6 +254,7 @@ impl Scene {
             id: id.into(),
             name: name.into(),
             look,
+            view: None,
             speaker: Speaker::Speakers,
             volume: 50,
             screens: Screens::Both,
@@ -269,6 +274,20 @@ impl Scene {
             at: None,
             starts: None,
         }
+    }
+
+    pub fn backdrop(&self) -> Backdrop {
+        self.view.clone().unwrap_or(self.look.into())
+    }
+
+    pub fn wear(&mut self, view: Backdrop) {
+        self.look = view.nearest().unwrap_or(self.look);
+        self.view = Some(view).filter(|view| *view != self.look.into());
+    }
+
+    /// The own picture it shows, by its id.
+    pub fn own(&self) -> Option<&str> {
+        if let Some(Backdrop::Own(id, _)) = &self.view { Some(id) } else { None }
     }
 
     /// Whether it could come by itself.
@@ -311,6 +330,7 @@ impl Scene {
         for app in self.opens.iter_mut().chain(&mut self.closes).chain(&mut self.starts) {
             app.exe = own_file(&app.exe, app.id.as_deref().unwrap_or_default(), None);
         }
+        self.view = self.view.take().map(Backdrop::within_reason);
         self.volume = self.volume.min(100);
         self.bright = self.bright.map(|b| b.min(100));
         self.levels.iter_mut().for_each(|(_, to)| *to = (*to).min(100));
@@ -325,6 +345,11 @@ impl Scene {
             at.until = at.until.filter(|until| *until < 1440 && *until != at.minute);
         }
     }
+}
+
+/// What a later version wrote may not be known here, and then it's as if it had never been chosen.
+fn maybe<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(from: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).ok())
 }
 
 fn yes() -> bool {
@@ -354,6 +379,8 @@ pub struct Kept {
     pub tell: bool,
     /// The monitors that have been here.
     pub monitors: Vec<Known>,
+    /// Someone's own, the newest first.
+    pub pictures: Vec<Own>,
 }
 
 impl Default for Kept {
@@ -387,12 +414,19 @@ impl Default for Kept {
             details: true,
             tell: false,
             monitors: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 }
 
 fn read<T: serde::de::DeserializeOwned>(all: &Value, name: &str) -> Option<T> {
     all.get(name).and_then(|v| serde_json::from_value(v.clone()).ok())
+}
+
+/// Those that can be read. The others are as if they weren't there.
+fn pictures(all: &Value) -> Vec<Own> {
+    let list = all.get("pictures").and_then(Value::as_array);
+    list.into_iter().flatten().filter_map(|one| Own::deserialize(one).ok()).collect()
 }
 
 /// The file's contents, or None if there's no such file. One that can't be read is put aside under another name first, as it would
@@ -442,11 +476,12 @@ impl Kept {
             details: on("details", usual.details),
             tell: on("tell", usual.tell),
             monitors: read(&all, "monitors").unwrap_or_default(),
+            pictures: pictures(&all),
         }
     }
 
     pub fn save(&self, folder: &Path) -> Result<(), String> {
-        let all = serde_json::json!({ "scenes": self.scenes, "headset": self.headset, "speakers": self.speakers, "still": self.still, "anchor": self.anchor, "ask": self.ask, "sounds": self.sounds, "loud": self.loud, "patience": self.patience, "details": self.details, "tell": self.tell, "monitors": self.monitors });
+        let all = serde_json::json!({ "scenes": self.scenes, "headset": self.headset, "speakers": self.speakers, "still": self.still, "anchor": self.anchor, "ask": self.ask, "sounds": self.sounds, "loud": self.loud, "patience": self.patience, "details": self.details, "tell": self.tell, "monitors": self.monitors, "pictures": self.pictures });
         disk::write(&Self::file(folder), &serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?)
     }
 
@@ -473,7 +508,35 @@ impl Kept {
 
     /// The scenes as a file of their own, to keep somewhere or take along.
     pub fn export(&self) -> Vec<u8> {
-        serde_json::to_vec_pretty(&serde_json::json!({ "app": "Scenes", "version": 1, "scenes": self.scenes })).unwrap_or_default()
+        let shown: Vec<&Own> = self.pictures.iter().filter(|own| self.scenes.iter().any(|s| s.own() == Some(&own.id))).collect();
+        let mut all = serde_json::json!({ "app": "Scenes", "version": 1, "scenes": self.scenes });
+        if !shown.is_empty() {
+            all["pictures"] = serde_json::json!(shown);
+        }
+        serde_json::to_vec_pretty(&all).unwrap_or_default()
+    }
+
+    /// The own pictures that came along in such a file. Any that isn't a picture is left out, and a drawing is there instead.
+    pub fn import_pictures(bytes: &[u8]) -> Vec<Own> {
+        let all: Value = serde_json::from_slice(bytes).unwrap_or_default();
+        pictures(&all).into_iter().take(50).filter(|own| !own.id.is_empty() && own.pixels().is_some()).collect()
+    }
+
+    /// Adds some that aren't there yet, the first one first. If there are too many, those go that no scene shows.
+    pub fn take_pictures(&mut self, new: Vec<Own>) {
+        for own in new.into_iter().rev() {
+            self.pictures.retain(|known| known.id != own.id);
+            self.pictures.insert(0, own);
+        }
+        self.make_room();
+    }
+
+    /// Room for one more, if there's one that no scene shows.
+    pub fn make_room(&mut self) {
+        let shown: Vec<String> = self.scenes.iter().filter_map(|s| s.own().map(str::to_owned)).collect();
+        while self.pictures.len() > MOST && let Some(at) = self.pictures.iter().rposition(|own| !shown.contains(&own.id)) {
+            self.pictures.remove(at);
+        }
     }
 
     /// The scenes from such a file. All of it has to be right, or nothing is taken.
@@ -500,8 +563,13 @@ impl Kept {
     pub fn add(&mut self) -> String {
         let id = self.free_id();
         let name = (self.scenes.len() + 1..).map(|n| format!("Scene {n}")).find(|name| self.scenes.iter().all(|s| s.name != *name)).expect("as above");
-        let look = [Look::Dawn, Look::Forest].into_iter().chain(Look::ALL).find(|look| self.scenes.iter().all(|s| s.look != *look)).unwrap_or(Look::Dawn);
-        self.scenes.push(Scene::new(&id, &name, look));
+        let looks = [Look::Dawn, Look::Forest].into_iter().chain(Look::ALL).map(Backdrop::from);
+        let more = [(Drawing::Sea, Colours::Ember), (Drawing::Peaks, Colours::Ice), (Drawing::City, Colours::Violet), (Drawing::Planet, Colours::Forest), (Drawing::Sea, Colours::Rose)];
+        let mut all = looks.chain(more.map(|(drawing, colours)| Backdrop::Drawn(drawing, colours)));
+        let view = all.find(|view| self.scenes.iter().all(|s| s.backdrop() != *view)).unwrap_or(Look::Dawn.into());
+        let mut scene = Scene::new(&id, &name, Look::Dawn);
+        scene.wear(view);
+        self.scenes.push(scene);
         id
     }
 }
