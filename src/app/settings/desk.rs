@@ -103,7 +103,7 @@ fn segments(ui: &egui::Ui, left: Pos2, id: &str, words: &[&str], at: Option<usiz
         let rect = Rect::from_min_size(pos2(x, whole.top() + 2.0), vec2(segment(ui, word), 26.0));
         x = rect.right();
         let answer = press(ui, rect, Id::unique(("segment", id, i)), word);
-        let here = motion::turn(ctx, answer.id.with("on"), at == Some(i), motion::QUICK);
+        let here = motion::turn(ctx, paged(answer.id.with("on")), at == Some(i), motion::QUICK);
         let lit = near(ctx, &answer);
         if here > 0.0 {
             painter.rect_filled(Rect::from_center_size(rect.center(), rect.size() * (0.8 + 0.2 * here)), round(8.0), white(44).gamma_multiply(here));
@@ -204,7 +204,7 @@ impl App {
         let dims = scene.dusk.is_some() && scene.bright.is_some();
         let Some(settings) = &mut self.settings else { return };
         let more = settings.desk.more;
-        let open = motion::turn(&ctx, Id::unique("desk advanced"), more, motion::SMOOTH);
+        let open = motion::turn(&ctx, paged(Id::unique("desk advanced")), more, motion::SMOOTH);
         let dusk = motion::turn(&ctx, Id::unique(("dusk there", &scene.id)), dims, motion::SMOOTH);
         // One for which apps, once there are windows, and one for the other scenes, if there are any.
         let saves = motion::turn(&ctx, Id::unique(("saves", &scene.id)), !scene.places.is_empty(), motion::SMOOTH);
@@ -224,7 +224,7 @@ impl App {
         card(ui.painter(), card_rect);
         let row = |at: f32| Rect::from_min_size(card_rect.min + vec2(0.0, at * LINE), vec2(card_rect.width(), LINE));
         let can = scene.bright.is_some() || all.iter().any(|m| m.can != Can::Never);
-        let clicked = line(&fade(ui, 0.4 + 0.6 * motion::turn(&ctx, Id::unique("can dim"), can, motion::QUICK)), row(0.0), Icon::Sun, AMBER.lerp_to_gamma(ORANGE, 0.6), "Brightness", End::Switch(scene.bright.is_some()), false).clicked();
+        let clicked = line(&fade(ui, 0.4 + 0.6 * motion::turn(&ctx, paged(Id::unique("can dim")), can, motion::QUICK)), row(0.0), Icon::Sun, AMBER.lerp_to_gamma(ORANGE, 0.6), "Brightness", End::Switch(scene.bright.is_some()), false).clicked();
         if clicked && can {
             let here = self.here.as_ref().map(|(here, _)| here.clone()).unwrap_or_default();
             self.change(&scene.id, |s| if s.bright.is_some() { s.bright = None } else { s.light(&here) });
@@ -341,8 +341,8 @@ impl App {
         }
 
         let level = if scene.bright.is_some() && monitor.can != Can::Never { scene.level(&monitor.id).unwrap_or(100) } else { 100 };
-        let level = motion::follow(&ctx, id.with("level"), f32::from(level) / 100.0, motion::QUICK);
-        let dark = motion::turn(&ctx, id.with("dark"), Self::dark(scene, monitor), motion::SMOOTH);
+        let level = motion::follow(&ctx, paged(id.with("level")), f32::from(level) / 100.0, motion::QUICK);
+        let dark = motion::turn(&ctx, paged(id.with("dark")), Self::dark(scene, monitor), motion::SMOOTH);
         let shade = egui::lerp(0.8 * (1.0 - level)..=0.94, dark);
         painter.rect_filled(inner.expand(0.5), round(6.0), Color32::from_black_alpha((255.0 * shade) as u8));
         painter.rect_stroke(screen, round(9.0), Stroke::new(1.0, white(34)), egui::StrokeKind::Inside);
@@ -545,7 +545,7 @@ impl App {
             let tile = Rect::from_center_size(pos2(left + step / 2.0, rect.center().y), Vec2::splat(size));
             left += step;
             let answer = press(ui, tile, Id::unique(("app put", exe)), &format!("Put {} back", app.name));
-            let on = motion::turn(&ctx, answer.id.with("on"), !scene.out.contains(exe), motion::QUICK);
+            let on = motion::turn(&ctx, paged(answer.id.with("on")), !scene.out.contains(exe), motion::QUICK);
             let painter = ui.painter();
             painter.rect_filled(tile, round(9.0), white((10.0 + 12.0 * near(&ctx, &answer)) as u8));
             if on > 0.0 {
@@ -653,7 +653,7 @@ impl App {
             left += step;
             let answer = press(inner, tile, Id::unique(("not during", &other.id)), &format!("Not during {}", other.name));
             let out = dusk.except.contains(&other.id);
-            let on = motion::turn(inner.ctx(), answer.id.with("on"), out, motion::QUICK);
+            let on = motion::turn(inner.ctx(), paged(answer.id.with("on")), out, motion::QUICK);
             let painter = inner.painter();
             self.view(painter, tile, 7.0, &self.backdrop(other), false);
             glow(painter, tile, 7.0, 40, near(inner.ctx(), &answer));

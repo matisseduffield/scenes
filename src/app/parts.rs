@@ -15,6 +15,21 @@ pub const CARD: Color32 = Color32::from_rgb(0x20, 0x23, 0x25);
 pub const RAISED: Color32 = Color32::from_rgb(0x30, 0x34, 0x37);
 pub const WARM: Color32 = Color32::from_rgb(0xFF, 0xB0, 0xA4);
 
+thread_local! {
+    /// Everything's drawn on one thread.
+    static PAGE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whenever another page of the settings opens, or the same one for something else.
+pub fn next_page() {
+    PAGE.set(PAGE.get() + 1);
+}
+
+/// For what moves on a page but looks alike on others: what's chosen for one scene is no place to start from on another's page.
+pub fn paged(id: Id) -> Id {
+    id.with(("page", PAGE.get()))
+}
+
 pub fn round(radius: f32) -> CornerRadius {
     CornerRadius::same(radius.round() as u8)
 }
@@ -239,7 +254,7 @@ pub fn button_width(ui: &egui::Ui, words: &str, icon: bool) -> f32 {
 }
 
 pub fn toggle(ui: &egui::Ui, middle: Pos2, id: Id, on: bool) {
-    let at = motion::turn(ui.ctx(), id.with("on"), on, motion::QUICK);
+    let at = motion::turn(ui.ctx(), paged(id.with("on")), on, motion::QUICK);
     let track = Rect::from_center_size(middle, vec2(34.0, 20.0));
     ui.painter().rect_filled(track, round(10.0), white(38).lerp_to_gamma(BLUE, at));
     ui.painter().circle_filled(pos2(egui::lerp(track.min.x + 10.0..=track.max.x - 10.0, at), middle.y), 8.0, Color32::WHITE);
@@ -396,12 +411,12 @@ pub fn line_with(ui: &egui::Ui, rect: Rect, id: Id, mark: &dyn Fn(&Painter, Pos2
         End::More => draw(painter, right - vec2(5.0, 0.0), Icon::Right, 14.0, 1.6, QUIET.lerp_to_gamma(TEXT, lit)),
         End::Says(says, ink) => {
             draw(painter, right - vec2(5.0, 0.0), Icon::Right, 14.0, 1.6, QUIET.lerp_to_gamma(TEXT, lit));
-            changing(painter, answer.id.with("says"), &says, |painter, says| {
+            changing(painter, paged(answer.id.with("says")), &says, |painter, says| {
                 write_to(painter, right - vec2(20.0, 0.0), says, medium(13.5), rect.width() * 0.55, ink);
             });
         }
         End::Pick(on, says) => {
-            let there = motion::turn(ctx, answer.id.with("on"), on, motion::QUICK);
+            let there = motion::turn(ctx, paged(answer.id.with("on")), on, motion::QUICK);
             if there > 0.0 {
                 draw(painter, right - vec2(7.0, 0.0), Icon::Tick, 17.0 * there, 1.9, BLUE);
             }

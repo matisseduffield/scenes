@@ -137,7 +137,7 @@ impl App {
 
         // What's on the card fades in whenever it's something else.
         let what = if asks { 0 } else if running.is_some() { 1 } else if active && self.has_way_back() { 2 } else { 3 };
-        let there = motion::fresh(ctx, answer.id.with("what"), (what, self.kept.details), motion::SMOOTH);
+        let there = motion::fresh(ctx, answer.id.with("what"), (what, self.kept.details, scene.idle()), motion::SMOOTH);
         let title = motion::fresh(ctx, answer.id.with("title"), asks, motion::SMOOTH);
         let ui = &fade(ui, if asks { title } else { there });
         if asks {
@@ -157,7 +157,7 @@ impl App {
             }
         } else {
             // On its own, the name stands in the middle.
-            let alone = !self.kept.details && running.is_none() && !(active && self.has_way_back());
+            let alone = !self.kept.details && !scene.idle() && running.is_none() && !(active && self.has_way_back());
             let down = motion::follow(ctx, answer.id.with("name"), if alone { CARD_HIGH / 2.0 } else { 26.0 }, motion::SMOOTH);
             let top = pos2(top.x, rect.top() + down);
             let named = &{
@@ -181,6 +181,9 @@ impl App {
                 if button(ui, back, Id::unique("back"), &words, Some(Icon::Undo), Kind::Main, true) {
                     self.go_back();
                 }
+            } else if scene.idle() {
+                draw(ui.painter(), foot + vec2(8.0, 0.0), Icon::Plus, 15.0, 1.8, TEXT);
+                write(ui.painter(), foot + vec2(23.0, 0.0), "Choose what it does", medium(13.5), rect.width() - 2.0 * IN - 23.0, TEXT);
             } else if self.kept.details {
                 self.contents(ui.painter(), foot, rect.right() - IN, scene);
             }
@@ -192,7 +195,8 @@ impl App {
         }
         focused(painter, rect.expand(3.0), CORNER + 3.0, &answer);
         if answer.clicked() && self.run.is_none() && !asks {
-            self.switch_to(&scene.id);
+            // One that does nothing yet is only worth a look at its page. The one that's on may still be meant, for its way back.
+            if scene.idle() { self.open_settings(settings::Section::Scene(scene.id.clone())) } else { self.switch_to(&scene.id) }
         }
     }
 

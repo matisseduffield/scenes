@@ -43,6 +43,8 @@ mod parts;
 #[cfg(test)]
 mod picture_tests;
 #[cfg(test)]
+mod gentle_tests;
+#[cfg(test)]
 mod pictures;
 mod popup_page;
 mod settings;
@@ -128,6 +130,8 @@ enum News {
     Done(Result<(Outcome, Option<Now>), String>),
 }
 
+const ORIGINAL: &str = "Original scenes are back";
+
 /// What Windows was asked for the settings.
 enum Found {
     Outputs(Vec<Output>),
@@ -153,6 +157,9 @@ enum Found {
     /// For this scene. None if nobody picked one.
     Picture(String, Option<Result<Own, String>>),
     Apps(Vec<scene::App>),
+    /// The scenes for someone new, now that it's known what's on this PC, and the same ones when they're asked for again.
+    Gentle(Vec<Scene>),
+    Original(Vec<Scene>),
     Icon(String, Option<image::RgbaImage>),
     /// That was all of them.
     Icons,
@@ -349,6 +356,8 @@ pub struct Start {
     pub dims: bool,
     /// Only for the demo: the second monitor has been here before, but isn't now.
     pub missing: bool,
+    /// Only for the demo: the way it is for someone new.
+    pub new: bool,
     pub quietly: bool,
     /// Asks the copy that's running to stop. With `--demo` that's the demo, and never the real one.
     pub quit: bool,
@@ -363,6 +372,7 @@ impl Start {
                 "--sounds" => how.sounds = true,
                 "--dims" => how.dims = true,
                 "--missing" => how.missing = true,
+                "--new" => how.new = true,
                 "--minimized" => how.quietly = true,
                 "--quit" => how.quit = true,
                 _ => {}
@@ -414,7 +424,7 @@ fn tray_picture() -> platform::Picture {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, how: Start) -> Self {
-        let Start { quietly, demo, sounds, dims, missing, .. } = how;
+        let Start { quietly, demo, sounds, dims, missing, new, .. } = how;
         look::style(&cc.egui_ctx);
         let window = Window::of(cc);
         let (tell, events) = mpsc::channel();
@@ -429,6 +439,9 @@ impl App {
             (platform::data_folder(), Source::Real)
         };
         let mut app = Self::with(cc.egui_ctx.clone(), window, folder, source, events);
+        if !demo || new {
+            app.begin_gently();
+        }
         if !demo {
             app.updates = notice::begin(&cc.egui_ctx, NAME, VERSION, &["scenes.json", "now.json", "night.json"]);
         }
@@ -539,6 +552,30 @@ impl App {
         }
     }
 
+    /// Someone new gets scenes that suit this PC. Whoever has been here before has a file that says so, and keeps everything.
+    fn begin_gently(&mut self) {
+        if !self.files().iter().all(|file| matches!(file.try_exists(), Ok(false))) {
+            return;
+        }
+        (self.kept.gentle, self.kept.scenes) = (true, Kept::gentle(&[]));
+        self.ask(|pc, tell| tell(Found::Gentle(Kept::gentle(&pc.apps()))));
+        // Usually there before anything is seen. If Windows takes longer, they fill in a moment later.
+        if let Ok(Found::Gentle(scenes)) = self.finder.1.recv_timeout(Duration::from_secs(2)) {
+            self.fill(&scenes);
+        }
+    }
+
+    /// Whatever was changed meanwhile stays.
+    fn fill(&mut self, scenes: &[Scene]) {
+        for (bare, full) in Kept::gentle(&[]).iter().zip(scenes) {
+            if let Some(scene) = self.kept.scenes.iter_mut().find(|scene| *scene == bare) {
+                *scene = full.clone();
+            }
+        }
+        // From now on they stay, whatever comes onto this PC or goes from it.
+        self.keep();
+    }
+
     fn real(&self) -> bool {
         matches!(self.source, Source::Real)
     }
@@ -599,6 +636,8 @@ impl App {
             match found {
                 Found::Outputs(outputs) => self.outputs = outputs,
                 Found::Apps(apps) => self.apps = Some(apps),
+                Found::Gentle(scenes) => self.fill(&scenes),
+                Found::Original(scenes) => self.replace(scenes, ORIGINAL),
                 Found::Icon(name, icon) => drop(self.icons.insert(name, icon)),
                 Found::Icons => self.fetching = false,
                 Found::Mics(mics) => self.mics = mics,

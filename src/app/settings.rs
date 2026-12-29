@@ -107,8 +107,6 @@ pub struct Settings {
     picking: Option<Pick>,
     /// The page for what the scene looks like, whether its picture is being moved or has been, and how many are on their way.
     dressing: bool,
-    /// Counts how often that page was opened, so that nothing on it begins where it was the last time.
-    dressed: usize,
     held: Option<picture::Held>,
     unkept: bool,
     coming: usize,
@@ -187,7 +185,8 @@ fn search_box() -> Id {
 
 impl Settings {
     pub fn at(section: Section) -> Self {
-        Self { section, scroll: 0.0, left_at: 0.0, advanced: false, down: false, sure: false, picking: None, dressing: false, dressed: 0, held: None, unkept: false, coming: 0, choosing: None, recording: None, timing: None, search: String::new(), naming: None, ghost: None, before: None, clock: None, desk: Default::default() }
+        next_page();
+        Self { section, scroll: 0.0, left_at: 0.0, advanced: false, down: false, sure: false, picking: None, dressing: false, held: None, unkept: false, coming: 0, choosing: None, recording: None, timing: None, search: String::new(), naming: None, ghost: None, before: None, clock: None, desk: Default::default() }
     }
 
     pub fn recording(&self) -> bool {
@@ -207,6 +206,7 @@ impl Settings {
 
     /// Starts a page from its top.
     fn turn(&mut self, ctx: &egui::Context) {
+        next_page();
         (self.scroll, self.sure) = (0.0, false);
         self.search.clear();
         forget_typing(ctx, search_box());
@@ -482,7 +482,7 @@ impl App {
         let high = motion::follow(&ctx, Id::unique(("card high", &scene.id)), high, motion::SMOOTH);
         let cards = LOW + GAP + high;
         let Some(settings) = &mut self.settings else { return };
-        let open = motion::turn(&ctx, Id::unique("advanced"), settings.advanced, motion::SMOOTH);
+        let open = motion::turn(&ctx, paged(Id::unique("advanced")), settings.advanced, motion::SMOOTH);
         let clock = motion::turn(&ctx, Id::unique(("clock there", &scene.id)), scene.at.is_some(), motion::SMOOTH);
         let rows = 4.0 + clock;
         let more = LINE * (1.0 + rows * open);
@@ -736,7 +736,7 @@ impl App {
     /// One of a few tiles, of which one counts. With the colour for what's on it.
     fn choice(&self, ui: &egui::Ui, rect: Rect, id: (&str, &str), words: &str, on: bool) -> (bool, Color32) {
         let answer = press(ui, rect, Id::unique(("choice", id)), words);
-        let here = motion::turn(ui.ctx(), answer.id.with("on"), on, motion::QUICK);
+        let here = motion::turn(ui.ctx(), paged(answer.id.with("on")), on, motion::QUICK);
         let lit = near(ui.ctx(), &answer);
         let painter = ui.painter();
         painter.rect_filled(rect, round(10.0), white((10.0 + 8.0 * lit) as u8));
@@ -1082,7 +1082,7 @@ impl App {
             let middle = pos2(rect.right() - 13.0 - 14.0 - (6 - day) as f32 * 34.0, rect.center().y);
             let bit = 1u8 << day;
             let answer = press(ui, Rect::from_center_size(middle, Vec2::splat(30.0)), Id::unique(("day", day)), letter);
-            let on = motion::turn(&ctx, answer.id.with("on"), when.days & bit != 0, motion::QUICK);
+            let on = motion::turn(&ctx, paged(answer.id.with("on")), when.days & bit != 0, motion::QUICK);
             ui.painter().circle_filled(middle, 14.0, white((12.0 + 12.0 * near(&ctx, &answer)) as u8));
             ui.painter().circle_filled(middle, 14.0 * on, BLUE);
             write_mid(ui.painter(), middle, letter, bold(12.5), 20.0, QUIET.lerp_to_gamma(TEXT, on));
@@ -1162,7 +1162,7 @@ impl App {
             };
             let on = list.iter().any(|one| one.same(app));
             let answer = press(&inner, cell, Id::unique(("pick", &app.name)), &app.name);
-            let here = motion::turn(&ctx, answer.id.with("on"), on, motion::QUICK);
+            let here = motion::turn(&ctx, paged(answer.id.with("on")), on, motion::QUICK);
             let painter = inner.painter();
             glow(painter, cell.shrink2(vec2(3.0, 2.0)), 12.0, 14, near(&ctx, &answer));
             focused(painter, cell.shrink2(vec2(3.0, 2.0)), 12.0, &answer);
@@ -1208,7 +1208,7 @@ impl App {
         let body = room.with_min_y(56.0);
         let Some(settings) = &mut self.settings else { return };
         let (advanced, sure) = (settings.advanced, settings.sure);
-        let open = motion::turn(&ctx, Id::unique("general advanced"), advanced, motion::SMOOTH);
+        let open = motion::turn(&ctx, paged(Id::unique("general advanced")), advanced, motion::SMOOTH);
         const ROWS: f32 = 7.0;
         let all = 6.0 + LINE * (6.0 + ROWS * open) + 2.0 * GAP + 20.0;
         if settings.down {
@@ -1309,7 +1309,11 @@ impl App {
                         settings.sure = false;
                     }
                     if yes {
-                        self.replace(Kept::default().scenes, "Original scenes are back");
+                        if self.kept.gentle {
+                            self.ask(|pc, tell| tell(Found::Original(Kept::gentle(&pc.apps()))));
+                        } else {
+                            self.replace(Kept::default().scenes, ORIGINAL);
+                        }
                     }
                 }
             }

@@ -34,15 +34,9 @@ impl App {
         let ctx = self.ctx.clone();
         if let Some(settings) = &mut self.settings {
             (settings.dressing, settings.sure) = (true, false);
-            settings.dressed += 1;
             settings.left_at = settings.scroll;
             settings.turn(&ctx);
         }
-    }
-
-    /// For something on this page, new each time it's opened.
-    fn here(&self, what: &str) -> Id {
-        Id::unique((what, &self.settings.as_ref().map(|s| s.dressed)))
     }
 
     pub(super) fn dress_page(&mut self, ui: &mut egui::Ui, room: Rect, scene: &Scene) {
@@ -60,7 +54,7 @@ impl App {
         let own = matches!(view, Backdrop::Own(..));
         let lines = (self.kept.pictures.len().min(backdrop::MOST) + 1).div_ceil(ACROSS) as f32;
         let tall = |lines: f32| lines * (TILE.y + APART) + 2.0 * 15.0 - APART;
-        let yours = motion::follow(&ctx, self.here("yours high"), tall(lines), motion::SMOOTH);
+        let yours = motion::follow(&ctx, paged(Id::unique("yours high")), tall(lines), motion::SMOOTH);
         let below = room.top() + TOP + HIGH + 14.0;
         let sheet = Rect::from_min_size(pos2(left, below), vec2(wide, yours + tall(1.0) + 56.0));
         card(ui.painter(), sheet);
@@ -93,7 +87,7 @@ impl App {
 
         // An own picture has a size there, and a drawing has colours.
         let third = row(yours + tall(1.0), 56.0);
-        let there = motion::fresh(&ctx, self.here("third line"), own, motion::SMOOTH);
+        let there = motion::fresh(&ctx, paged(Id::unique("third line")), own, motion::SMOOTH);
         label(third, "", true);
         let ui = &fade(ui, there);
         write(ui.painter(), pos2(third.left() + 18.0, third.center().y), if own { "Zoom" } else { "Colour" }, medium(14.0), LABEL - 24.0, TEXT);
@@ -101,7 +95,7 @@ impl App {
             let mut value = ((frame.zoom - 100) / 2) as u8;
             let bar = Rect::from_min_max(pos2(third.left() + LABEL, third.center().y - 11.0), pos2(third.right() - 24.0, third.center().y + 11.0));
             let was = value;
-            let done = slider(ui, bar, Id::unique("zoom"), "Zoom", &mut value);
+            let done = slider(ui, bar, paged(Id::unique("zoom")), "Zoom", &mut value);
             if value != was {
                 self.frame_it(&scene.id, id, Frame { zoom: 100 + 2 * u16::from(value), ..*frame });
             }
@@ -112,7 +106,7 @@ impl App {
             for (at, colours) in Colours::ALL.into_iter().enumerate() {
                 let middle = pos2(third.left() + LABEL + 14.0 + at as f32 * 61.75, third.center().y);
                 let answer = press(ui, Rect::from_center_size(middle, Vec2::splat(36.0)), Id::unique(("colours", colours)), &format!("{colours:?}"));
-                let on = motion::turn(&ctx, answer.id.with("on"), now == colours, motion::QUICK);
+                let on = motion::turn(&ctx, paged(answer.id.with("on")), now == colours, motion::QUICK);
                 let lit = near(&ctx, &answer);
                 let radius = 13.0 + lit - 1.5 * pushed(&ctx, &answer);
                 let [top, low] = scenes::scenery::sample(colours).map(|[r, g, b]| Color32::from_rgb(r, g, b));
@@ -139,8 +133,8 @@ impl App {
             Backdrop::Own(id, _) => Backdrop::Own(id.clone(), Frame::default()),
             drawn => drawn.clone(),
         };
-        let there = motion::fresh(&ctx, self.here("preview"), &which, motion::SMOOTH);
-        let last = self.here("previews");
+        let there = motion::fresh(&ctx, paged(Id::unique("preview")), &which, motion::SMOOTH);
+        let last = paged(Id::unique("previews"));
         let before = ctx.data_mut(|d| {
             let (now, was) = d.get_temp::<(Backdrop, Backdrop)>(last).unwrap_or_else(|| (view.clone(), view.clone()));
             let same = match (&now, view) {
@@ -243,7 +237,7 @@ impl App {
         for (at, own) in self.kept.pictures.clone().into_iter().take(backdrop::MOST).enumerate() {
             let id = Id::unique(("own", &own.id));
             let spot = place(at + 1);
-            let tile = Rect::from_min_size(pos2(motion::follow(&ctx, id.with("x"), spot.left(), motion::QUICK), spot.top()), TILE);
+            let tile = Rect::from_min_size(pos2(motion::follow(&ctx, paged(id.with("x")), spot.left(), motion::QUICK), spot.top()), TILE);
             let frame = if let Backdrop::Own(now, frame) = view && *now == own.id { Some(*frame) } else { None };
             let shown = Backdrop::Own(own.id.clone(), Frame::default());
             let fresh = &fade(ui, new_here(&ctx, id));
@@ -269,7 +263,7 @@ impl App {
     fn tile(&mut self, ui: &egui::Ui, tile: Rect, id: Id, says: &str, view: &Backdrop, chosen: bool) -> bool {
         let ctx = ui.ctx();
         let answer = press(ui, tile, id, says);
-        let on = motion::turn(ctx, id.with("on"), chosen, motion::QUICK);
+        let on = motion::turn(ctx, paged(id.with("on")), chosen, motion::QUICK);
         let lit = near(ctx, &answer);
         let grown = tile.expand(1.5 * lit - 2.0 * pushed(ctx, &answer));
         self.view_of(ui.painter(), grown, TILE, 9.0, view, false);

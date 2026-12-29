@@ -290,6 +290,11 @@ impl Scene {
         if let Some(Backdrop::Own(id, _)) = &self.view { Some(id) } else { None }
     }
 
+    /// Whether going to it would change nothing at all.
+    pub fn idle(&self) -> bool {
+        !self.sound && !self.display && self.opens.is_empty() && self.closes.is_empty() && self.mic.is_none() && self.bright.is_none() && !(self.puts && !self.windows().is_empty())
+    }
+
     /// Whether it could come by itself.
     pub fn watches(&self) -> bool {
         self.at.is_some() || self.starts.is_some()
@@ -381,6 +386,8 @@ pub struct Kept {
     pub monitors: Vec<Known>,
     /// Someone's own, the newest first.
     pub pictures: Vec<Own>,
+    /// It began with the scenes of `gentle`, so those are its original ones.
+    pub gentle: bool,
 }
 
 impl Default for Kept {
@@ -415,6 +422,7 @@ impl Default for Kept {
             tell: false,
             monitors: Vec::new(),
             pictures: Vec::new(),
+            gentle: false,
         }
     }
 }
@@ -477,12 +485,39 @@ impl Kept {
             tell: on("tell", usual.tell),
             monitors: read(&all, "monitors").unwrap_or_default(),
             pictures: pictures(&all),
+            gentle: on("gentle", false),
         }
     }
 
     pub fn save(&self, folder: &Path) -> Result<(), String> {
-        let all = serde_json::json!({ "scenes": self.scenes, "headset": self.headset, "speakers": self.speakers, "still": self.still, "anchor": self.anchor, "ask": self.ask, "sounds": self.sounds, "loud": self.loud, "patience": self.patience, "details": self.details, "tell": self.tell, "monitors": self.monitors, "pictures": self.pictures });
+        let all = serde_json::json!({ "scenes": self.scenes, "headset": self.headset, "speakers": self.speakers, "still": self.still, "anchor": self.anchor, "ask": self.ask, "sounds": self.sounds, "loud": self.loud, "patience": self.patience, "details": self.details, "tell": self.tell, "monitors": self.monitors, "pictures": self.pictures, "gentle": self.gentle });
         disk::write(&Self::file(folder), &serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?)
+    }
+
+    /// The scenes for someone new, whose first click may only be to see what happens: they open what's on this PC, and close nothing.
+    /// Sound and screens stay how they are, with what `default` has for them ready for when they're switched on.
+    pub fn gentle(apps: &[App]) -> Vec<Scene> {
+        let there = |names: &[(&str, &str)]| {
+            names.iter().find_map(|(name, exe)| apps.iter().find(|app| app.name.eq_ignore_ascii_case(name)).or_else(|| apps.iter().find(|app| app.exe == *exe))).cloned()
+        };
+        // Of each row the first one that's here.
+        const GAMES: &[(&str, &str)] = &[("Steam", "steam.exe"), ("Epic Games Launcher", "epicgameslauncher.exe"), ("Xbox", "xboxpcapp.exe")];
+        const TALK: &[(&str, &str)] = &[("Discord", "discord.exe")];
+        const MUSIC: &[(&str, &str)] = &[("Spotify", "spotify.exe")];
+        const WEB: &[(&str, &str)] = &[("Chrome", "chrome.exe"), ("Firefox", "firefox.exe"), ("Microsoft Edge", "msedge.exe")];
+        const HELP: &[(&str, &str)] = &[("Claude", "claude.exe")];
+        let mut scenes = Self::default().scenes;
+        for scene in &mut scenes {
+            let rows: &[_] = match scene.look {
+                Look::Play => &[GAMES, TALK, MUSIC],
+                Look::Work => &[WEB, HELP],
+                _ => &[MUSIC],
+            };
+            scene.opens = rows.iter().filter_map(|row| there(row)).collect();
+            scene.closes.clear();
+            (scene.sound, scene.display) = (false, false);
+        }
+        scenes
     }
 
     pub fn scene(&self, id: &str) -> Option<&Scene> {

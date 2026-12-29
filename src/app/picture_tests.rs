@@ -358,3 +358,57 @@ fn no_other_picture_flashes_by() {
     let far = strayed(&mut screen, work, BANNER);
     assert!(far < 12, "from the page of one to another scene: {far}");
 }
+
+/// Clicks there, and gives back what this box looks like in every frame until all is still.
+fn film(screen: &mut Screen, click: Pos2, area: Rect) -> Vec<image::RgbaImage> {
+    screen.quick(click);
+    let frame = |screen: &mut Screen| {
+        screen.frame(Vec::new());
+        let whole = screen.paper.draw(&screen.ctx, screen.size(), 1.0, Color32::BLACK);
+        image::imageops::crop_imm(&whole, area.left() as u32, area.top() as u32, area.width() as u32, area.height() as u32).to_image()
+    };
+    (0..20).map(|_| frame(screen)).collect()
+}
+
+fn apart(a: &[image::RgbaImage], b: &[image::RgbaImage]) -> u8 {
+    a.iter().zip(b).flat_map(|(a, b)| a.iter().zip(b.iter()).map(|(a, b)| a.abs_diff(*b))).max().unwrap()
+}
+
+#[test]
+fn no_other_choice_shows_for_a_moment() {
+    const BELOW: Rect = Rect::from_min_max(pos2(EDGE, 125.0), pos2(850.0, 500.0));
+    let start = |section| {
+        let mut screen = Screen::new(1.0);
+        // Everything that can be chosen is another for Night, its sound and its screens too.
+        (screen.app.kept.scenes[0].sound, screen.app.kept.scenes[0].bright) = (false, Some(20));
+        screen.settings(section);
+        screen
+    };
+    let night = |screen: &Screen| screen.place("Night");
+    // The way it comes when nothing was seen before it.
+    let mut plain = start(settings::Section::General);
+    let to = night(&plain);
+    let page = film(&mut plain, to, BELOW);
+    plain.wait(0.5);
+    let dress = film(&mut plain, DRESS, BELOW);
+
+    let mut screen = start(Screen::scene("play"));
+    screen.click(DRESS);
+    let to = night(&screen);
+    let far = apart(&film(&mut screen, to, BELOW), &page);
+    assert!(far < 3, "from another scene's picture page: {far}");
+    screen.press("Play");
+    let far = apart(&film(&mut screen, to, BELOW), &page);
+    assert!(far < 3, "what another scene does: {far}");
+    screen.wait(0.5);
+    let far = apart(&film(&mut screen, DRESS, BELOW), &dress);
+    assert!(far < 3, "the ring of another scene's picture: {far}");
+    // Closed in between, too.
+    screen.app.close();
+    screen.settings(Screen::scene("play"));
+    screen.click(DRESS);
+    screen.app.close();
+    screen.settings(Screen::scene("night"));
+    let far = apart(&film(&mut screen, DRESS, BELOW), &dress);
+    assert!(far < 3, "after closing: {far}");
+}
