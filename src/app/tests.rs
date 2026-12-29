@@ -51,7 +51,9 @@ impl Screen {
 
     /// Until everything that runs on the side is done.
     pub fn settle(&mut self) {
-        for _ in 0..400 {
+        // A busy PC may take its time.
+        let since = std::time::Instant::now();
+        while since.elapsed() < Duration::from_secs(20) {
             self.frame(Vec::new());
             if self.app.run.is_none() && !self.app.fetching && self.app.wanted.is_empty() && !(self.app.settings.is_some() && self.app.outputs.is_empty()) {
                 break;

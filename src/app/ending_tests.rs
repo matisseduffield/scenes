@@ -357,7 +357,8 @@ fn a_slow_fade_goes_back_and_a_clock_that_dims_goes_on() {
     time(&screen, 1, 7, 0);
     look(&mut screen);
     let bright = |screen: &Screen| screen.pc.world().bright[0].1;
-    assert_eq!((on(&screen), bright(&screen)), (None, 20));
+    assert_eq!(on(&screen), None);
+    soon(&mut screen, "the clock's own dimming", |s| bright(s) == 20);
     time(&screen, 1, 8, 0);
     look(&mut screen);
     screen.app.tend();

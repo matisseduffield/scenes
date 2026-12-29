@@ -3,7 +3,7 @@ members = [".", "popup", "renew"]
 
 [package]
 name = "scenes"
-version = "0.5.1"
+version = "0.5.3"
 edition = "2024"
 rust-version = "1.95"
 description = "Sound, screens and apps for Play, Work and Night in one click"
