@@ -220,7 +220,9 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
     }
     let mut sound = scene.sound;
     if sound && woken && to.is_err() {
-        to = target(&awaited(system, |all| !could_be(all, scene.speaker, chosen).is_empty()), scene.speaker, chosen);
+        // One that's switched off in Windows may not be the one that's coming.
+        let there = |all: &[Output]| could_be(all, scene.speaker, chosen).iter().any(|o| !o.off || chosen.is_some());
+        to = target(&awaited(system, there), scene.speaker, chosen);
         // How loud that one was is only known now, and is written down before it changes.
         if let Ok(Sound { main, .. }) = &to
             && before.volumes.iter().all(|(id, _)| id != main)
@@ -272,6 +274,15 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
             }
             system.wait(WAKES);
             here = system.monitors();
+        }
+        // How bright one was that has only come on now is written down before it changes, as with the sound.
+        let later: Vec<(String, u8)> = here.iter().filter_map(|m| if let Answer::Ready(now) = m.answer { Some((m.id.clone(), now)) } else { None }).filter(|(id, _)| woken && before.bright.iter().all(|(known, _)| known != id)).collect();
+        if !later.is_empty() {
+            before.bright.extend(later);
+            if let Err(why) = keep(&before) {
+                out.skipped.push(why);
+                here.clear();
+            }
         }
         let (ready, silent): (Vec<_>, Vec<_>) = here.into_iter().partition(|m| m.answer != Answer::Silent);
         let screens: Vec<(String, u8)> = ready.into_iter().map(|m| (scene.level(&m.id).unwrap_or(bright), m.id)).map(|(to, id)| (id, to)).collect();
@@ -377,6 +388,8 @@ pub fn back(system: &mut dyn System, before: &Before, say: &mut dyn FnMut(Step))
         sound_back(system, before, woken, say, &mut out);
     }
     if !wakes {
+        // One that goes off now has to be told while it's still on.
+        bright_back(system, before, &|_| false, &mut out);
         screens_back(system, before, say, &mut out);
     }
     if let Some(mic) = &before.mic
@@ -385,10 +398,8 @@ pub fn back(system: &mut dyn System, before: &Before, say: &mut dyn FnMut(Step))
     {
         out.skipped.push("The old microphone isn’t there".into());
     }
-    let fresh = |id: &str| woken && lit.iter().all(|l| l != id);
-    // Nobody changed how bright one is while it was off.
-    if change_brightness(system, &before.bright, &fresh).iter().any(|id| !fresh(id)) {
-        out.skipped.push("The brightness didn’t go back".into());
+    if wakes {
+        bright_back(system, before, &|id| woken && lit.iter().all(|l| l != id), &mut out);
     }
     if !before.windows.is_empty() {
         say(Step::Windows);
@@ -398,6 +409,13 @@ pub fn back(system: &mut dyn System, before: &Before, say: &mut dyn FnMut(Step))
         out.skipped.extend(places::put(system, &before.windows, &[], &[], places::SOON, &|| true));
     }
     out
+}
+
+/// It's no news of a `fresh` one, as nobody changed how bright that is while it was off.
+fn bright_back(system: &mut dyn System, before: &Before, fresh: &dyn Fn(&str) -> bool, out: &mut Outcome) {
+    if change_brightness(system, &before.bright, fresh).iter().any(|id| !fresh(id)) {
+        out.skipped.push("The brightness didn’t go back".into());
+    }
 }
 
 fn sound_back(system: &mut dyn System, before: &Before, woken: bool, say: &mut dyn FnMut(Step), out: &mut Outcome) {

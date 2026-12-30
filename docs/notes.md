@@ -9,6 +9,7 @@ One click switches the sound, the screens and the open apps for Play, Work or Ni
 - **Files:** `scenes.json` (the scenes) and `now.json` (what's on, and the way back). One that another program has open at the start is never written over: it's tried again every few seconds, and counts as soon as it can be read.
 - **By itself:** a scene can come with keys, at a set time or when an app starts. One that comes by itself closes nothing until it's told to. With none of these in use, nothing runs in between.
 - **Sound and screens:** a second screen comes on before the sound changes and goes off after it, as a monitor's speakers are only there while it's on. Its sound is waited for for up to 3 seconds and its brightness for up to 8. An output that's off or muted in Windows is left like that, and that's said.
+- **Random use:** `src/app/monkey_tests.rs` presses anything in any order and spoils the files, `tests/there_and_back.rs` goes to any scene and back. `MONKEYS=500` makes the first ones long.
 - **The way back** is on the card of the scene that's on. If there is none, because the first switch was cut short or that scene was removed, it has a row under the cards.
 - If going back leaves something out, such as a screen that's away, that way back can be tried again until the next switch. Scenes from a file that's opened during a switch are taken in once it's over.
 - **A time** counts from when it was chosen. If the clock jumps an hour ahead, as in spring, scenes with a time in that hour still come.

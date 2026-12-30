@@ -53,11 +53,12 @@ impl Screen {
     pub fn settle(&mut self) {
         // A busy PC may take its time.
         let since = std::time::Instant::now();
-        while since.elapsed() < Duration::from_secs(20) {
+        loop {
             self.frame(Vec::new());
             if self.app.run.is_none() && !self.app.fetching && self.app.wanted.is_empty() && !(self.app.settings.is_some() && self.app.outputs.is_empty()) {
                 break;
             }
+            assert!(since.elapsed() < Duration::from_secs(60), "something on the side is still not done");
             std::thread::sleep(Duration::from_millis(5));
         }
         self.wait(0.6);
@@ -1614,4 +1615,23 @@ fn the_popup_doesnt_wait_for_a_save() {
     screen.open(false);
     screen.app.keep();
     assert!(!screen.app.elsewhere && Kept::load(&screen.folder).anchor == place());
+}
+
+#[test]
+fn the_menu_can_be_had_while_the_settings_are_open() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("play"));
+    let title = screen.texts.iter().rfind(|(words, _)| words == "Play").unwrap().1.center();
+    screen.click(title);
+    screen.select_all();
+    screen.write("Games");
+    // What was being typed counts.
+    screen.open(true);
+    assert!(screen.app.settings.is_none() && screen.has("Quit Scenes") && !screen.has("General"), "{:?}", screen.words());
+    assert_eq!(Kept::load(&screen.folder).scenes[0].name, "Games");
+    screen.press("Settings");
+    assert!(screen.app.settings.is_some() && screen.has("General"));
+    screen.key(Key::Escape);
+    screen.open(false);
+    assert!(screen.has("Games") && screen.has("Work") && !screen.has("Quit Scenes"));
 }

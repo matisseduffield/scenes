@@ -269,6 +269,20 @@ fn no_monitor_or_two_of_them_is_never_a_guess() {
     assert_eq!(pc.world().sound, was);
 }
 
+/// The main monitor's sound is switched off in Windows, and the other monitor only just comes on.
+#[test]
+fn the_sound_of_a_screen_that_comes_on_is_waited_for_beside_one_that_is_off() {
+    let mut pc = Pretend::new(World { on: 1, far: Some(("second".into(), 3)), ..Default::default() });
+    pc.change(|w| {
+        let second = w.outputs[2].clone();
+        w.outputs[2].off = true;
+        w.outputs.push(scenes::system::Output { id: "second".into(), ..second });
+        w.volumes.push(("second".into(), 20));
+    });
+    assert!(go(&mut pc, &Kept::default(), "work").0.skipped.is_empty());
+    assert_eq!(pc.world().sound.main, "second");
+}
+
 #[test]
 fn of_two_monitors_the_one_that_is_on_plays() {
     let mut pc = Pretend::default();

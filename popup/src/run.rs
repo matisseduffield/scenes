@@ -609,6 +609,8 @@ mod tests {
 
     #[test]
     fn a_hidden_app_brings_up_its_own_window_and_goes_on_while_its_dragged() {
+        // Another test looks for windows of this program.
+        let _alone = crate::taskbar::SHOWING.lock();
         let until = |what: &dyn Fn() -> bool| (0..300).any(|_| what() || { sleep(Duration::from_millis(10)); false });
         let look = ViewportBuilder::default().with_active(false).with_decorations(false).with_taskbar(false).with_position([-10_000.0, -10_000.0]).with_inner_size([120.0, 80.0]);
         let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

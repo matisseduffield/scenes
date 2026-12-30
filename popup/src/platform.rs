@@ -592,8 +592,14 @@ pub fn left_menu() {
 fn clicked(shell: &Shell, menu: bool) {
     let window = shell.window;
     if SPREAD.load(Relaxed) {
-        window.show();
-        return;
+        if !menu {
+            window.show();
+            return;
+        }
+        // The menu comes from the same window, so the settings make way for it. Minimised, they'd take it along.
+        window.cloak(true);
+        window.unminimise();
+        window.gather();
     }
     unsafe {
         // The click already took the focus, which closed the popup: that was the whole point of it.
@@ -1312,8 +1318,9 @@ mod tests {
     /// Both tests that are about being the only copy use the same name.
     static STARTING: Mutex<()> = Mutex::new(());
 
-    /// One test at a time: there's one window in front, and one popup being watched.
-    static TURN: Mutex<()> = Mutex::new(());
+    /// One test at a time: there's one window in front, and one popup being watched. The same one for every test
+    /// that shows a window, in the other files too.
+    use crate::taskbar::SHOWING as TURN;
 
     /// Windows that belong to another thread, as the popup does. They wait off to the side, and aren't shown yet.
     fn made_elsewhere(name: &str, many: usize) -> Vec<Window> {
@@ -1373,7 +1380,6 @@ mod tests {
 
     #[test]
     fn a_minimised_window_is_there_again_when_the_app_hears_it_should_close() {
-        let _alone = crate::taskbar::SHOWING.lock();
         static MINIMISED: AtomicIsize = AtomicIsize::new(-1);
         unsafe extern "system" fn app(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if message == WM_CLOSE {
@@ -1479,6 +1485,18 @@ mod tests {
             ONCE.store(true, Relaxed);
             PostMessageW(tray_window(), OPEN, 0, 0);
             assert!(go_on(&heard, Event::Shown, 700), "it only says so once");
+
+            // The menu can be had while the settings are open, also minimised.
+            for how in [SW_SHOW, SW_MINIMIZE] {
+                popup.spread();
+                ShowWindow(hwnd, how);
+                go_on(&heard, Event::Shown, 300);
+                PostMessageW(tray_window(), TRAY, 0, WM_RBUTTONUP as LPARAM);
+                assert!(go_on(&heard, Event::Shown, 4000));
+                assert!(popup.visible() && IsIconic(hwnd) == 0 && MENU.load(Relaxed) && !SPREAD.load(Relaxed));
+                popup.hide();
+                HIDDEN_AT.store(0, Relaxed);
+            }
         }
     }
 }
