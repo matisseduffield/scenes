@@ -5,10 +5,10 @@ use crate::{
     cues::Cue,
     icon,
     scene::{App, Clock, own_file},
-    windows_desk::{class, each_monitor, is_called, owner},
+    windows_desk::{class, cloaked, each_monitor, is_called, owner},
     system::{Ask, Done, Kind, Layout, Output, Sound, System, Trouble},
 };
-use std::{ffi::c_void, os::windows::process::CommandExt, path::PathBuf, ptr, sync::Mutex, time::Duration};
+use std::{cell::OnceCell, ffi::c_void, os::windows::process::CommandExt, path::PathBuf, ptr, sync::Mutex, time::Duration};
 use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
@@ -16,7 +16,7 @@ use windows::{
         Media::Audio::{Endpoints::*, *},
         Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath},
         System::Com::*,
-        UI::Shell::{BHID_EnumItems, Common::COMDLG_FILTERSPEC, FOLDERID_AppsFolder, FileOpenDialog, FileSaveDialog, IEnumShellItems, IFileDialog, IShellItem, IShellItem2, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING},
+        UI::Shell::{BHID_EnumItems, Common::COMDLG_FILTERSPEC, FOLDERID_AppsFolder, FileOpenDialog, FileSaveDialog, IEnumShellItems, IFileDialog, IShellItem, IShellItem2, IVirtualDesktopManager, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, VirtualDesktopManager},
     },
     core::Interface,
 };
@@ -182,7 +182,14 @@ fn windows_of(processes: &[u32]) -> Vec<isize> {
     }
     let mut all: Vec<(isize, u32)> = Vec::new();
     unsafe { EnumWindows(Some(add), (&raw mut all) as LPARAM) };
-    all.into_iter().filter(|(window, owner)| processes.contains(owner) && !unseen(&class(*window as HWND))).map(|(window, _)| window).collect()
+    all.retain(|(window, owner)| processes.contains(owner) && !unseen(&class(*window as HWND)));
+    if all.iter().any(|(window, _)| cloaked(*window as HWND)) {
+        // On another desktop it's as open as on this one. Hidden on this one, it's a Store app that was closed and is only kept warm.
+        let desktops: Option<IVirtualDesktopManager> = unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }.ok();
+        let elsewhere = |window| desktops.as_ref().is_none_or(|all| unsafe { all.IsWindowOnCurrentVirtualDesktop(windows::Win32::Foundation::HWND(window)) }.is_ok_and(|here| !here.as_bool()));
+        all.retain(|(window, _)| !cloaked(*window as HWND) || elsewhere(*window as HWND));
+    }
+    all.into_iter().map(|(window, _)| window).collect()
 }
 
 type Paths = Vec<DISPLAYCONFIG_PATH_INFO>;
@@ -252,7 +259,8 @@ fn from_hex<T: Copy>(text: &str) -> Option<Vec<T>> {
 }
 
 pub struct Pc {
-    devices: Option<IMMDeviceEnumerator>,
+    /// Windows' part for sound. It's only loaded once sound is asked about, which looking at the clock never does.
+    devices: OnceCell<Option<IMMDeviceEnumerator>>,
     list: Option<Vec<Listed>>,
 }
 
@@ -263,8 +271,12 @@ impl Pc {
         unsafe {
             // Already done on this thread is fine too.
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            Self { devices: CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok(), list: None }
         }
+        Self { devices: OnceCell::new(), list: None }
+    }
+
+    fn devices(&self) -> Option<&IMMDeviceEnumerator> {
+        self.devices.get_or_init(|| unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()).as_ref()
     }
 
     fn default(&self, role: ERole) -> Option<String> {
@@ -273,7 +285,7 @@ impl Pc {
 
     /// Everything that plays or listens, also what's switched off. It only reads.
     fn all(&self, flow: EDataFlow) -> Vec<Output> {
-        let Some(devices) = &self.devices else { return Vec::new() };
+        let Some(devices) = self.devices() else { return Vec::new() };
         unsafe {
             let Ok(all) = devices.EnumAudioEndpoints(flow, DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_DISABLED.0)) else { return Vec::new() };
             let one = |i| -> windows_core::Result<Output> {
@@ -289,7 +301,7 @@ impl Pc {
     }
 
     fn default_of(&self, flow: EDataFlow, role: ERole) -> Option<String> {
-        unsafe { self.devices.as_ref()?.GetDefaultAudioEndpoint(flow, role).and_then(|device| device.GetId()) }.ok().map(text)
+        unsafe { self.devices()?.GetDefaultAudioEndpoint(flow, role).and_then(|device| device.GetId()) }.ok().map(text)
     }
 
     /// All of it or nothing.
@@ -312,7 +324,7 @@ impl Pc {
     }
 
     fn loudness(&self, output: &str) -> Option<IAudioEndpointVolume> {
-        unsafe { self.devices.as_ref()?.GetDevice(PCWSTR(wide(output).as_ptr())).and_then(|device| device.Activate(CLSCTX_ALL, None)) }.ok()
+        unsafe { self.devices()?.GetDevice(PCWSTR(wide(output).as_ptr())).and_then(|device| device.Activate(CLSCTX_ALL, None)) }.ok()
     }
 
     pub fn list(&mut self) -> &[Listed] {
@@ -433,6 +445,10 @@ pub fn worth_listing(name: &str, id: &str, path: Option<&str>, args: Option<&str
         Some(file) => file.ends_with(".exe"),
         None => id.contains('!'),
     };
+    // A folder in the Start menu says that it's File Explorer, and closing it would close every folder.
+    if file.as_deref() == Some("explorer.exe") && id != "Microsoft.Windows.Explorer" {
+        return None;
+    }
     if !program || id.starts_with("http") || ["uninstall", "readme", "manual", "release notes"].iter().any(|word| low.contains(word)) {
         return None;
     }
@@ -680,6 +696,9 @@ mod tests {
         assert!(worth_listing("Uninstall Thing", "x", Some(r"C:\Thing\unins000.exe"), None).is_none());
         assert!(worth_listing("Claude", "Claude_pzs8sxrjxfjjc!Claude", None, None).is_some());
         assert!(worth_listing("Notes", "notes", Some(r"C:\notes.pdf"), None).is_none());
+        // A folder that some program put in the Start menu, and File Explorer itself.
+        assert!(worth_listing("Development Kit", "Kit.Folder", Some(r"C:\Windows\explorer.exe"), Some(r"C:\Kits")).is_none());
+        assert!(worth_listing("File Explorer", "Microsoft.Windows.Explorer", Some(r"C:\Windows\explorer.exe"), None).is_some());
     }
 
     #[test]

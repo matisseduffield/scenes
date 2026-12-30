@@ -5,6 +5,9 @@ use super::*;
 const PAD: f32 = 11.0;
 const GAP: f32 = 9.0;
 const CARD_HIGH: f32 = 92.0;
+pub(super) const WHOLE_CARD: Vec2 = vec2(WIDTH - 2.0 * PAD, CARD_HIGH);
+/// How big an app's logo is on a card.
+pub(super) const LOGO: f32 = 20.0;
 const CORNER: f32 = 13.0;
 /// From a card's side to what's on it.
 const IN: f32 = 16.0;
@@ -128,7 +131,7 @@ impl App {
         let lit = near(ctx, &answer) * motion::turn(ctx, answer.id.with("can"), can, motion::QUICK);
         let down = if can { pushed(ctx, &answer) } else { 0.0 };
         let grown = rect.expand(1.5 * lit - 2.5 * down);
-        let alive = self.open && ctx.input(|i| i.focused) && (can && answer.hovered() || running.is_some());
+        let alive = self.open && ctx.input(|i| i.focused) && (can && answer.hovered() && lately(ctx) || running.is_some());
         self.living(painter, grown, rect.size(), CORNER, &self.backdrop(scene), answer.id, alive);
         glow(painter, grown, CORNER, 16, lit);
         let busy = motion::turn(ctx, answer.id.with("busy"), running.is_some(), motion::SMOOTH);
@@ -202,7 +205,6 @@ impl App {
 
     /// What a scene does, as small drawings in a row.
     fn contents(&mut self, painter: &Painter, start: Pos2, end: f32, scene: &Scene) {
-        const LOGO: f32 = 20.0;
         const APART: f32 = 8.0;
         const BREAK: f32 = 11.0;
         let mut x = start.x;
@@ -275,7 +277,7 @@ impl App {
     pub(super) fn question(&mut self, ui: &egui::Ui, top: Pos2, foot: Pos2, wide: f32, apps: &[scene::App], words: &str, answers: [&str; 2]) -> Option<bool> {
         let mut x = top.x;
         for app in apps.iter().take(2) {
-            self.logo(ui.painter(), pos2(x + 10.0, top.y), 20.0, app, 1.0);
+            self.logo(ui.painter(), pos2(x + LOGO / 2.0, top.y), LOGO, app, 1.0);
             x += 26.0;
         }
         write(ui.painter(), pos2(x + 3.0, top.y), words, bold(14.0), wide - (x - top.x), TEXT);

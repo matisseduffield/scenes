@@ -85,7 +85,9 @@ const SOUNDS: Duration = Duration::from_secs(3);
 /// none. Without it, the headset is Sonar and never the headset behind it, and the speakers are the monitor.
 pub fn could_be<'a>(outputs: &'a [Output], which: Speaker, chosen: Option<&str>) -> Vec<&'a Output> {
     let kind = if which == Speaker::Headset { Kind::Gaming } else { Kind::Monitor };
-    outputs.iter().filter(|o| chosen.map_or(o.kind == kind, |id| o.id == id)).collect()
+    let all: Vec<_> = outputs.iter().filter(|o| chosen.map_or(o.kind == kind, |id| o.id == id)).collect();
+    // Of two monitors with one switched off in Windows, it's clear which one plays.
+    if all.iter().any(|o| !o.off) { all.into_iter().filter(|o| !o.off).collect() } else { all }
 }
 
 /// The one that's meant, if that's clear.
@@ -101,7 +103,8 @@ fn target(outputs: &[Output], which: Speaker, chosen: Option<&str>) -> Result<So
     let headset = which == Speaker::Headset;
     match could_be(outputs, which, chosen)[..] {
         [] => Err(if headset { "No headset found" } else { "No speakers found" }),
-        [one] if one.off => Err(if headset { "Headset is off in Windows" } else { "Speakers are off in Windows" }),
+        // They're either all off or none is.
+        [one, ..] if one.off => Err(if headset { "Headset is off in Windows" } else { "Speakers are off in Windows" }),
         [one] => {
             // Sonar has an output of its own for calls.
             let calls = outputs.iter().find(|o| one.kind == Kind::Gaming && o.kind == Kind::Chat && !o.off).unwrap_or(one);

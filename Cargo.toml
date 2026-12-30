@@ -1,9 +1,9 @@
 [workspace]
-members = [".", "popup", "renew"]
+members = [".", "pictures", "popup", "renew"]
 
 [package]
 name = "scenes"
-version = "0.5.3"
+version = "0.5.4"
 edition = "2024"
 rust-version = "1.95"
 description = "Sound, screens and apps for Play, Work and Night in one click"
@@ -11,11 +11,11 @@ license = "MIT"
 repository = "https://github.com/matisseduffield/scenes"
 
 [dependencies]
+pictures = { path = "pictures" }
 popup = { path = "popup" }
 renew = { path = "renew" }
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
-base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-core = "0.62"
@@ -31,6 +31,7 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 renew = { path = "renew", features = ["pretend"] }
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus"] }
 
 [build-dependencies]
 winresource = "0.1"
@@ -41,7 +42,42 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# Small, but for what draws and what reads pictures.
 [profile.release.package."*"]
+opt-level = "s"
+[profile.release.package.popup]
+opt-level = 3
+[profile.release.package.egui]
+opt-level = 3
+[profile.release.package.epaint]
+opt-level = 3
+[profile.release.package.emath]
+opt-level = 3
+[profile.release.package.ecolor]
+opt-level = 3
+[profile.release.package.vello_cpu]
+opt-level = 3
+[profile.release.package.vello_common]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.simd-adler32]
+opt-level = 3
+
+# Every dot of a moving picture is worked out in here.
+[profile.release.package.pictures]
 opt-level = 3
 
 [profile.release]

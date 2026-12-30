@@ -270,6 +270,22 @@ fn no_monitor_or_two_of_them_is_never_a_guess() {
 }
 
 #[test]
+fn of_two_monitors_the_one_that_is_on_plays() {
+    let mut pc = Pretend::default();
+    pc.change(|w| {
+        let mut second = w.outputs[2].clone();
+        (second.id, second.off) = ("second".into(), true);
+        w.outputs.push(second);
+    });
+    let out = go(&mut pc, &Kept::default(), "work").0;
+    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+    assert_eq!(pc.world().sound.main, "screen");
+    // With both off there's nothing to choose either.
+    pc.change(|w| w.outputs.iter_mut().filter(|o| o.id == "screen").for_each(|o| o.off = true));
+    assert_eq!(go(&mut pc, &Kept::default(), "work").0.skipped, ["Speakers are off in Windows"]);
+}
+
+#[test]
 fn back_returns_to_exactly_what_was_used() {
     for used in ["ear", "chat", "mic", "game"] {
         let mut pc = Pretend::default();

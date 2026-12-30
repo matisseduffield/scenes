@@ -150,7 +150,7 @@ impl App {
         }
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(there);
-        let alive = own.is_none() && self.open && ui.input(|i| i.focused) && answer.hovered();
+        let alive = own.is_none() && self.open && ui.input(|i| i.focused) && answer.hovered() && lately(ui.ctx());
         self.living(&painter, rect, rect.size(), 16.0, view, Id::unique("preview life"), alive);
         write(ui.painter(), pos2(rect.left() + 34.0, rect.top() + 56.0), &scene.name, bold(34.0), rect.width() * 0.6, TEXT);
 

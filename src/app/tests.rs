@@ -540,7 +540,7 @@ fn many_scenes_scroll() {
     assert!(screen.size().y < 620.0);
     screen.app.open_settings(Section::General);
     screen.settle();
-    assert!(screen.has("About") && screen.has("Quit"));
+    assert!(screen.has("About") && !screen.has("Quit"), "leaving is in the icon's own menu");
 }
 
 #[test]
@@ -1393,7 +1393,9 @@ fn closing_a_window_leaves_scenes_running() {
         assert!(out.viewport_commands.values().flatten().any(|command| *command == egui::ViewportCommand::CancelClose), "all of Scenes would end");
         assert!(s.app.settings.is_none());
         // In a frame that's drawn too, `logic` goes first and answers.
-        let out = s.ctx.clone().run_ui(input, |ui| eframe::App::logic(&mut s.app, ui.ctx(), &mut eframe::Frame::_new_kittest()));
+        let mut out = s.ctx.clone().run_ui(input, |ui| eframe::App::logic(&mut s.app, ui.ctx(), &mut eframe::Frame::_new_kittest()));
+        // There's no graphics card here to tell what the settings let go of.
+        out.textures_delta.clear();
         assert!(out.viewport_output.values().flat_map(|v| &v.commands).any(|command| *command == egui::ViewportCommand::CancelClose));
     }
 }
@@ -1587,4 +1589,29 @@ fn scenes_from_a_file_wait_for_the_switch_that_goes_on() {
     send.send(News::Done(Ok((Default::default(), None)))).unwrap();
     screen.settle();
     assert_eq!(screen.app.kept.scenes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Reading"]);
+}
+
+#[test]
+fn the_popup_doesnt_wait_for_a_save() {
+    let mut screen = Screen::new(1.0);
+    let place = || platform::anchor();
+    screen.app.kept.anchor = Some((7, 9));
+    screen.app.keep();
+    screen.open(false);
+    assert_eq!((Kept::load(&screen.folder).anchor, screen.app.kept.anchor), (Some((7, 9)), place()));
+    screen.app.close();
+    screen.wait(0.5);
+    assert_eq!(Kept::load(&screen.folder).anchor, place(), "it's written down once it's closed");
+    // The settings, which are opened from it, do the same.
+    screen.app.kept.anchor = Some((7, 9));
+    screen.app.keep();
+    screen.settings(Section::General);
+    screen.app.close();
+    assert_eq!(Kept::load(&screen.folder).anchor, place());
+    // Something else that's saved meanwhile takes it along.
+    screen.app.kept.anchor = Some((7, 9));
+    screen.app.keep();
+    screen.open(false);
+    screen.app.keep();
+    assert!(!screen.app.elsewhere && Kept::load(&screen.folder).anchor == place());
 }

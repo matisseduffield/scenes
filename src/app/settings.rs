@@ -355,9 +355,9 @@ impl App {
             answer
         };
         let now = self.settings.as_ref().map(|s| s.section.clone());
-        // About and Quit keep their place at the bottom, and everything else has to fit above them.
+        // About keeps its place at the bottom, and everything else has to fit above it.
         let scenes = self.kept.scenes.clone();
-        let area = Rect::from_min_max(pos2(0.0, 52.0), pos2(SIDE - 1.0, 488.0));
+        let area = Rect::from_min_max(pos2(0.0, 52.0), pos2(SIDE - 1.0, 526.0));
         let all = (scenes.len() + 2) as f32 * STEP + 13.0;
         let mut scroll = ctx.data(|d| d.get_temp::<f32>(Id::unique("side"))).unwrap_or(0.0);
         let down = roll(ui, Id::unique("side at"), &mut scroll, area, all, STEP);
@@ -425,7 +425,7 @@ impl App {
         }
         painter.hline(20.0..=SIDE - 21.0, (y + 4.0).round() + 0.5, Stroke::new(1.0, white(14)));
         y += 13.0;
-        for (section, top, icon, colour, words) in [(Section::General, y, Icon::Sliders, GREY, "General"), (Section::About, 496.0, Icon::Info, GREY, "About")] {
+        for (section, top, icon, colour, words) in [(Section::General, y, Icon::Sliders, GREY, "General"), (Section::About, 534.0, Icon::Info, GREY, "About")] {
             let rect = place(top);
             if section == Section::General && !there(rect) {
                 continue;
@@ -438,11 +438,6 @@ impl App {
                 notice::spot(painter, rect.right_center() - vec2(17.0, 0.0), motion::turn(&ctx, Id::unique("spot"), self.updates.dot(), motion::QUICK));
             }
         }
-        let rect = place(534.0);
-        if row(painter, rect, Id::unique("quit"), "Quit", false, QUIET).clicked() {
-            self.quit();
-        }
-        draw(painter, rect.left_center() + vec2(24.0, 0.0), Icon::Power, 15.0, 1.5, QUIET);
     }
 
     // ------------------------------------------------------------ a scene
@@ -520,7 +515,7 @@ impl App {
 
     fn banner(&mut self, ui: &mut egui::Ui, rect: Rect, scene: &Scene) {
         let running_here = self.run.as_ref().is_some_and(|run| run.id.as_ref() == Some(&scene.id));
-        let alive = self.open && ui.input(|i| i.focused) && (ui.rect_contains_pointer(rect) || running_here);
+        let alive = self.open && ui.input(|i| i.focused) && (ui.rect_contains_pointer(rect) && lately(ui.ctx()) || running_here);
         self.living(ui.painter(), rect, rect.size(), 0.0, &self.backdrop(scene), Id::unique(("banner", &scene.id)), alive);
         self.parts(ui, pos2(rect.left() + EDGE, rect.bottom() - 28.0));
         let (middle, high) = (rect.bottom() - 28.0, rect.top() + 34.0);
@@ -1234,6 +1229,7 @@ impl App {
                 [] => End::Says("Not found".into(), AMBER),
                 [one] if one.off => End::Says(format!("{}, switched off", one.name), AMBER),
                 [one] => End::Says(one.name.clone(), QUIET),
+                [one, ..] if one.off => End::Says("Switched off".into(), AMBER),
                 _ => End::Says("Choose".into(), AMBER),
             };
             let mark = |painter: &Painter, middle: Pos2| output_mark(painter, middle, if which == Speaker::Headset { Plays::Headset } else { Plays::Other });

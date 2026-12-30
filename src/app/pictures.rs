@@ -38,6 +38,10 @@ impl Paper {
         self.shapes = shapes;
     }
 
+    pub fn many(&self) -> usize {
+        self.textures.len()
+    }
+
     pub fn count(&self) -> usize {
         self.shapes.len()
     }

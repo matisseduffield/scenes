@@ -9,6 +9,7 @@ use crate::{
     places::Place,
     switch::Before,
 };
+pub use crate::backdrop::Look;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -23,20 +24,6 @@ pub enum Speaker {
 pub enum Screens {
     Both,
     Main,
-}
-
-/// The picture on a scene's card, as versions before 0.5 know it. `Scene::view` has the others.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Look {
-    Play,
-    Work,
-    Night,
-    Dawn,
-    Forest,
-}
-
-impl Look {
-    pub const ALL: [Self; 5] = [Self::Play, Self::Work, Self::Night, Self::Dawn, Self::Forest];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

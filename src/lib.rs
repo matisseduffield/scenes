@@ -1,6 +1,8 @@
 //! Everything about scenes that can be tested without a window.
 
-pub mod backdrop;
+/// What scenes look like. Apart from the rest, as that has to be fast and the rest small.
+pub use pictures::{backdrop, scenery};
+
 pub mod cues;
 pub mod dim;
 pub mod disk;
@@ -15,7 +17,6 @@ pub mod places;
 /// Stands in for Windows, for tests and `--demo`. It touches nothing.
 pub mod pretend;
 pub mod scene;
-pub mod scenery;
 pub mod switch;
 pub mod system;
 pub mod watch;

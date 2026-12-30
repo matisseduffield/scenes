@@ -163,6 +163,12 @@ pub fn near(ctx: &egui::Context, answer: &Response) -> f32 {
     motion::turn(ctx, answer.id.with("near"), answer.hovered() || answer.has_focus(), motion::QUICK)
 }
 
+/// Whether the mouse moved in the last half minute. One that was left lying on a picture isn't someone looking at it, and the picture
+/// would go on moving until they're back.
+pub fn lately(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.time_since_last_movement() < 30.0)
+}
+
 /// The highlight behind something, growing from its middle.
 pub fn glow(painter: &Painter, rect: Rect, radius: f32, strong: u8, at: f32) {
     if at > 0.0 {

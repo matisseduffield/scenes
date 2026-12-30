@@ -247,6 +247,13 @@ fn it_moves_only_while_its_looked_at() {
     assert!(screen.delay > Duration::from_millis(500), "still at rest: {:?}", screen.delay);
     screen.point(screen.place("Play"));
     assert!(screen.delay < Duration::from_millis(100));
+    screen.wait(25.0);
+    assert!(screen.delay < Duration::from_millis(100), "still being looked at");
+    // The mouse was left there. It comes to rest, until someone's back.
+    screen.wait(8.0);
+    assert!(screen.delay > Duration::from_millis(500) && screen.app.lives.is_empty(), "{:?}", screen.delay);
+    screen.point(screen.place("Play") + vec2(3.0, 0.0));
+    assert!(screen.delay < Duration::from_millis(100));
 }
 
 /// `SCENES_PICTURES=<folder> SCENES_PHOTOS=<folder> cargo test dressed -- --ignored`
@@ -411,4 +418,19 @@ fn no_other_choice_shows_for_a_moment() {
     screen.settings(Screen::scene("night"));
     let far = apart(&film(&mut screen, DRESS, BELOW), &dress);
     assert!(far < 3, "after closing: {far}");
+}
+
+#[test]
+fn what_only_the_settings_show_is_let_go_with_them() {
+    let mut screen = Screen::new(1.0);
+    screen.open(false);
+    let popup = (screen.app.views.len(), screen.app.faces.len(), screen.paper.many());
+    assert!(popup.0 == 3 && popup.1 > 0, "{popup:?}");
+    screen.settings(Screen::scene("play"));
+    screen.click(DRESS);
+    assert!(screen.app.views.len() > popup.0 && screen.paper.many() > popup.2 + 8);
+    screen.app.close();
+    screen.open(false);
+    // Nothing of the popup has to be made again.
+    assert_eq!((screen.app.views.len(), screen.app.faces.len(), screen.paper.many()), popup);
 }

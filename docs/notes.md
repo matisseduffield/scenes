@@ -28,8 +28,9 @@ One click switches the sound, the screens and the open apps for Play, Work or Ni
 
 The round picture button on a scene's page opens `src/app/settings/picture.rs`: one of seven drawings in nine colours, or a picture of someone's own, chosen, dropped on the window or pasted. An own one can be moved and made larger.
 
-- `src/scenery.rs` works the drawings out by formula, so they're sharp at any size. `cargo run --example look -- <file.png>` puts all of them on one sheet.
-- `src/backdrop.rs` takes own pictures in (PNG, JPG, WebP, BMP, GIF). They're read with limits and drawn anew as a JPEG of at most 1.5 million dots, so nothing else from the file is kept. Up to 13 are kept, inside `scenes.json`, so a copy of that one file has them, and a scene file has those its scenes show.
+- `pictures/` is apart from the rest because it works out every dot: it's made for speed, and the rest for size.
+- `pictures/src/scenery.rs` works the drawings out by formula, so they're sharp at any size. While one moves, only the parts that can move are worked out and sent to the graphics card again. `cargo run --release --example speed` says how long that takes. `cargo run --example look -- <file.png>` puts all of them on one sheet.
+- `pictures/src/backdrop.rs` takes own pictures in (PNG, JPG, WebP, BMP, GIF). They're read with limits and drawn anew as a JPEG of at most 1.5 million dots, so nothing else from the file is kept. Up to 13 are kept, inside `scenes.json`, so a copy of that one file has them, and a scene file has those its scenes show.
 - What's written on an own picture has to be readable, so it's darkened under that by as much as it needs. A test does it with white, yellow and light blue.
 - Versions before 0.5 show the nearest of their five drawings, and drop own pictures once they save the file.
 
@@ -41,6 +42,13 @@ The round picture button on a scene's page opens `src/app/settings/picture.rs`: 
 - `src/places.rs` and `src/windows_desk.rs`: where windows go, as shares of a monitor, by app and never by title. Full-screen and administrator windows are left alone, and that's said. Turning a screen off is only for now as far as Windows is concerned, so after a restart, or when a monitor is plugged in again, both may be on.
 - **Rarer:** one app can be left out of the saved windows, all of them can be forgotten, and a scene can copy its screens from another. Dimming times are never copied, or two would dim at once.
 - `src/app/settings/desk.rs`: the Screens part of a scene's page. All of it is off until it's chosen.
+
+When the settings close, everything goes that only they showed. What's on the popup stays, so that it opens at once. Windows' part for sound
+is only loaded once sound is asked about. `cargo run --release --example rest` shows what each question to Windows costs in memory.
+
+The window is drawn with Direct3D 11 (`popup/src/run.rs` and `d3d.rs`, the same in all the apps). 20 seconds after it went away the
+graphics card is let go of, and pointing at the icon gets it ready again. Where the icon was pressed is only written down once the popup
+has closed, so that it never waits for a save.
 
 On a low screen, such as 1920 x 1080 at 200%, everything in the settings is drawn smaller, so that all of it is in reach. Names in other
 scripts use Windows' own fonts, each read only once there's a letter for it.

@@ -180,7 +180,7 @@ struct Toast {
 /// A picture that's moving.
 struct Moving {
     texture: TextureHandle,
-    dots: Vec<u8>,
+    picture: scenery::Moving,
     of: (Backdrop, [usize; 2]),
     drawn: f64,
 }
@@ -328,6 +328,8 @@ pub struct App {
 
     unseen: bool,
     hushed: bool,
+    /// The icon was pressed somewhere else than what's written down.
+    elsewhere: bool,
     open: bool,
     opened: Instant,
     had_focus: bool,
@@ -541,6 +543,7 @@ impl App {
             along: false,
             unseen: true,
             hushed: false,
+            elsewhere: false,
             open: false,
             opened: Instant::now(),
             had_focus: false,
@@ -599,11 +602,10 @@ impl App {
                     (self.opened, self.had_focus) = (Instant::now(), false);
                     self.look_along();
                     self.show_dims();
+                    // Written down once it's closed: saving takes a moment, and the popup would come that much later.
                     let here = platform::anchor();
-                    if self.kept.anchor != here {
-                        self.kept.anchor = here;
-                        self.keep();
-                    }
+                    self.elsewhere |= self.kept.anchor != here;
+                    self.kept.anchor = here;
                 }
                 Event::Shown => {
                     self.unseen = false;
@@ -765,6 +767,7 @@ impl App {
         if self.lent || self.read_late() {
             return;
         }
+        self.elsewhere = false;
         self.toast.take_if(|toast| matches!(&toast.undo, Some(Undo::All(gone)) if gone.late(&self.kept.scenes)));
         if let Err(why) = self.kept.save(&self.folder) {
             self.say(format!("Not saved. {why}"));
@@ -1333,19 +1336,21 @@ impl App {
         };
         let size = (size * ctx.pixels_per_point()).round();
         let size = [size.x as usize, size.y as usize];
-        let paint = |dots: &[u8]| egui::ColorImage::from_rgb(size, dots);
         match self.lives.get_mut(&id).filter(|moving| moving.of.0 == *view && moving.of.1 == size) {
             // A fast screen asks more often than anyone can see.
             Some(moving) if (now - moving.drawn).abs() > 0.012 => {
-                scenery::stir(&mut moving.dots, (drawing, colours), size[0], size[1], 0.62, life);
-                moving.texture.set(paint(&moving.dots), egui::TextureOptions::LINEAR);
+                // Only what may have moved is sent to the graphics card again.
+                let [left, top, right, bottom] = moving.picture.stir(life);
+                let dots = |line: usize| moving.picture.dots[(line * size[0] + left) * 3..(line * size[0] + right) * 3].chunks_exact(3);
+                let part = (top..bottom).flat_map(|line| dots(line).map(|dot| Color32::from_rgb(dot[0], dot[1], dot[2]))).collect();
+                moving.texture.set_partial([left, top], egui::ColorImage::new([right - left, bottom - top], part), egui::TextureOptions::LINEAR);
                 moving.drawn = now;
             }
             Some(_) => {}
             None => {
-                let dots = scenery::picture((drawing, colours), size[0], size[1], 0.62, life);
-                let texture = ctx.load_texture("life", paint(&dots), egui::TextureOptions::LINEAR);
-                self.lives.insert(id, Moving { texture, dots, of: (view.clone(), size), drawn: now });
+                let picture = scenery::Moving::new((drawing, colours), size[0], size[1], 0.62, life);
+                let texture = ctx.load_texture("life", egui::ColorImage::from_rgb(size, &picture.dots), egui::TextureOptions::LINEAR);
+                self.lives.insert(id, Moving { texture, picture, of: (view.clone(), size), drawn: now });
             }
         }
         cover(painter, rect, round(radius), &self.lives[&id].texture, Color32::WHITE);
@@ -1588,9 +1593,11 @@ impl App {
             self.listen();
         }
         if self.settings.take().is_some() {
+            self.lighten();
             self.put_away();
             self.window.gather();
             self.page = Page::Main;
+            self.keep_place();
         } else if self.open && !motion::calm() {
             if self.leaving.is_none() {
                 self.leaving = Some(Instant::now());
@@ -1608,6 +1615,28 @@ impl App {
         (self.leaving, self.unseen) = (None, true);
         self.put_away();
         self.window.hide();
+        self.keep_place();
+    }
+
+    /// Writes down where the icon is now, if that's somewhere else than before.
+    fn keep_place(&mut self) {
+        if self.elsewhere {
+            self.keep();
+        }
+    }
+
+    /// Lets go of what only the settings showed. What's on the popup stays, so that it opens at once.
+    fn lighten(&mut self) {
+        // The settings may have been drawn smaller, and the popup isn't.
+        let scale = self.ctx.pixels_per_point() / self.fitted;
+        let card = (popup_page::WHOLE_CARD * scale).round();
+        self.views.retain(|(_, wide, high, _), _| (*wide as f32, *high as f32) == (card.x, card.y));
+        self.lives.clear();
+        let worn: HashSet<&str> = self.kept.scenes.iter().flat_map(|s| s.opens.iter().chain(&s.closes).chain(&s.starts)).map(|app| app.name.as_str()).collect();
+        self.icons.retain(|name, _| worn.contains(name.as_str()));
+        self.asked.retain(|name| worn.contains(name.as_str()));
+        let logo = (popup_page::LOGO * scale).round() as u32;
+        self.faces.retain(|(name, across), _| *across == logo && worn.contains(name.as_str()));
     }
 
     fn put_away(&mut self) {
@@ -1638,6 +1667,7 @@ impl App {
     fn quit(&mut self) {
         self.keep_typed();
         self.window.hide();
+        self.keep_place();
         self.bring_day();
         platform::leave()
     }

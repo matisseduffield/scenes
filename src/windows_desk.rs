@@ -187,6 +187,13 @@ pub(crate) fn class(window: HWND) -> String {
     text(&name)
 }
 
+/// There, but kept out of sight by Windows.
+pub(crate) fn cloaked(window: HWND) -> bool {
+    let mut hidden = 0_u32;
+    unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, (&raw mut hidden).cast(), 4) };
+    hidden != 0
+}
+
 /// A Store app's window belongs to Windows, with the app's own inside.
 pub(crate) fn owner(window: HWND) -> u32 {
     let mut process = 0;
@@ -237,9 +244,7 @@ impl Windows for Pc {
             }
             let (style, more) = (GetWindowLongW(window, GWL_STYLE) as u32, GetWindowLongW(window, GWL_EXSTYLE) as u32);
             // On another desktop, or an app that Windows has put to sleep.
-            let mut hidden = 0_u32;
-            DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, (&raw mut hidden).cast(), 4);
-            if hidden != 0 || more & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 || is_windows_own(&class(window)) {
+            if cloaked(window) || more & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 || is_windows_own(&class(window)) {
                 return None;
             }
             let process = owner(window);

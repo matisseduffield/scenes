@@ -3,11 +3,24 @@
 //! Own pictures come from anywhere, so they're read with limits, and what's kept is made anew: nothing of the file itself is. They're in
 //! the same file as the scenes, so they're in every backup of it.
 
-use crate::scene::Look;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage, codecs::jpeg::JpegEncoder, imageops};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{io::Cursor, path::Path, sync::Arc};
+
+/// The picture on a scene's card, as versions before 0.5 know it. `Scene::view` has the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Look {
+    Play,
+    Work,
+    Night,
+    Dawn,
+    Forest,
+}
+
+impl Look {
+    pub const ALL: [Self; 5] = [Self::Play, Self::Work, Self::Night, Self::Dawn, Self::Forest];
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Drawing {
