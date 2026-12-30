@@ -592,8 +592,14 @@ pub fn left_menu() {
 fn clicked(shell: &Shell, menu: bool) {
     let window = shell.window;
     if SPREAD.load(Relaxed) {
-        window.show();
-        return;
+        if !menu {
+            window.show();
+            return;
+        }
+        // The menu comes from the same window, so the settings make way for it. Minimised, they'd take it along.
+        window.cloak(true);
+        window.unminimise();
+        window.gather();
     }
     unsafe {
         // The click already took the focus, which closed the popup: that was the whole point of it.
@@ -1479,6 +1485,18 @@ mod tests {
             ONCE.store(true, Relaxed);
             PostMessageW(tray_window(), OPEN, 0, 0);
             assert!(go_on(&heard, Event::Shown, 700), "it only says so once");
+
+            // The menu can be had while the settings are open, also minimised.
+            for how in [SW_SHOW, SW_MINIMIZE] {
+                popup.spread();
+                ShowWindow(hwnd, how);
+                go_on(&heard, Event::Shown, 300);
+                PostMessageW(tray_window(), TRAY, 0, WM_RBUTTONUP as LPARAM);
+                assert!(go_on(&heard, Event::Shown, 4000));
+                assert!(popup.visible() && IsIconic(hwnd) == 0 && MENU.load(Relaxed) && !SPREAD.load(Relaxed));
+                popup.hide();
+                HIDDEN_AT.store(0, Relaxed);
+            }
         }
     }
 }

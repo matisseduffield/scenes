@@ -510,19 +510,34 @@ impl Night {
         let slow = scene.bright.is_some() && !own && slowly && scene.fade > 0;
         let mut inside = scene.clone();
         let mut raw = Vec::new();
+        let mut first = Before::default();
         if own || slow {
             inside.bright = None;
             raw = system.brightness();
         }
         let earlier = Earlier { days: self.lamps.iter().map(|l| (l.id.clone(), l.day)).collect(), held: self.held() };
-        let mut keep = |before: &Before| {
+        let mut told = |before: &Before| {
             let bright = if own || slow { raw.clone() } else { before.bright.clone() };
-            keep(&Before { bright, earlier: earlier.clone(), ..before.clone() })
+            first = Before { bright, earlier: earlier.clone(), ..before.clone() };
+            keep(&first)
         };
-        let out = switch::to_scene(system, &inside, kept, closing, &mut keep, say);
+        let out = switch::to_scene(system, &inside, kept, closing, &mut told, say);
         if out.is_err() {
             self.active = was;
             return out;
+        }
+        if own || slow {
+            // One that has only come on with this scene.
+            let later: Vec<_> = system.brightness().into_iter().filter(|(id, _)| level(&first.bright, id).is_none()).collect();
+            if !later.is_empty() {
+                first.bright.extend(later);
+                if let Err(why) = keep(&first) {
+                    return out.map(|mut out| {
+                        out.skipped.push(why);
+                        out
+                    });
+                }
+            }
         }
         let now = system.moment().whole();
         let known = (self.lamps.clone(), self.pause);

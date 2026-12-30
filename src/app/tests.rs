@@ -1615,3 +1615,22 @@ fn the_popup_doesnt_wait_for_a_save() {
     screen.app.keep();
     assert!(!screen.app.elsewhere && Kept::load(&screen.folder).anchor == place());
 }
+
+#[test]
+fn the_menu_can_be_had_while_the_settings_are_open() {
+    let mut screen = Screen::new(1.0);
+    screen.settings(Screen::scene("play"));
+    let title = screen.texts.iter().rfind(|(words, _)| words == "Play").unwrap().1.center();
+    screen.click(title);
+    screen.select_all();
+    screen.write("Games");
+    // What was being typed counts.
+    screen.open(true);
+    assert!(screen.app.settings.is_none() && screen.has("Quit Scenes") && !screen.has("General"), "{:?}", screen.words());
+    assert_eq!(Kept::load(&screen.folder).scenes[0].name, "Games");
+    screen.press("Settings");
+    assert!(screen.app.settings.is_some() && screen.has("General"));
+    screen.key(Key::Escape);
+    screen.open(false);
+    assert!(screen.has("Games") && screen.has("Work") && !screen.has("Quit Scenes"));
+}

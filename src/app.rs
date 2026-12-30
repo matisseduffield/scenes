@@ -52,6 +52,8 @@ mod settings;
 mod tests;
 #[cfg(test)]
 mod desk_tests;
+#[cfg(test)]
+mod monkey_tests;
 
 use parts::*;
 
@@ -590,6 +592,8 @@ impl App {
             match event {
                 Event::Opened { menu } => {
                     self.read_late();
+                    // The menu was asked for while they were open.
+                    self.close_settings();
                     if self.leaving.take().is_some() {
                         self.put_away();
                     }
@@ -1586,18 +1590,26 @@ impl App {
         painter.galley(pos2(rect.center().x, rect.center().y - galley.size().y / 2.0), galley, ink);
     }
 
-    fn close(&mut self) {
+    /// True if they were open.
+    fn close_settings(&mut self) -> bool {
         self.keep_typed();
         // Keys that were being chosen when it closed are let go of.
         if self.settings.as_ref().is_some_and(settings::Settings::recording) {
             self.listen();
         }
-        if self.settings.take().is_some() {
+        let were = self.settings.take().is_some();
+        if were {
             self.lighten();
             self.put_away();
-            self.window.gather();
             self.page = Page::Main;
             self.keep_place();
+        }
+        were
+    }
+
+    fn close(&mut self) {
+        if self.close_settings() {
+            self.window.gather();
         } else if self.open && !motion::calm() {
             if self.leaving.is_none() {
                 self.leaving = Some(Instant::now());
@@ -1669,6 +1681,10 @@ impl App {
         self.window.hide();
         self.keep_place();
         self.bring_day();
+        #[cfg(test)]
+        if monkey_tests::STAYS.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.close();
+        }
         platform::leave()
     }
 }
