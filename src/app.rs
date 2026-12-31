@@ -344,6 +344,9 @@ pub struct App {
     fitted: f32,
     /// Tests have a screen of their own.
     room: fn(Window) -> Option<(i32, i32)>,
+    free: fn() -> i32,
+    /// How high the popup can be there, in the screen's own dots.
+    high: i32,
     updates: renew::Updates,
     /// It has let go of the keys and the monitors for a new version that's starting.
     lent: bool,
@@ -484,7 +487,7 @@ impl App {
             window.hide_once_drawn();
         } else {
             motion::settle(app.kept.still);
-            (app.unseen, app.open) = (false, true);
+            (app.unseen, app.open, app.high) = (false, true, platform::free_height());
             app.look_along();
             motion::begin(&cc.egui_ctx, opening());
             // Windows may have given the focus to nobody.
@@ -554,6 +557,8 @@ impl App {
             size: Vec2::ZERO,
             fitted: 1.0,
             room: Window::room,
+            free: platform::free_height,
+            high: i32::MAX,
         }
     }
 
@@ -604,6 +609,7 @@ impl App {
                     self.ctx.input_mut(|i| i.pointer = Default::default());
                     (self.hushed, self.unseen, self.open, self.toast, self.linger) = (false, true, true, None, None);
                     (self.opened, self.had_focus) = (Instant::now(), false);
+                    self.high = (self.free)();
                     self.look_along();
                     self.show_dims();
                     // Written down once it's closed: saving takes a moment, and the popup would come that much later.

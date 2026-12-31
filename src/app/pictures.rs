@@ -533,3 +533,21 @@ fn frames() {
     screen.quick(at);
     strip("g6 sounds", &mut screen, 6, 2);
 }
+
+/// Five scenes on the screen of a small laptop: 1366 x 768 at 150%, with Windows' own bar.
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn low_screen() {
+    let folder = PathBuf::from(std::env::var_os("SCENES_PICTURES").expect("SCENES_PICTURES says where they go"));
+    let mut screen = Screen::new(1.5);
+    while screen.app.kept.scenes.len() < 5 {
+        screen.app.kept.add();
+    }
+    screen.app.free = || 768 - 72 - 24;
+    screen.open(false);
+    let save = |name: &str, screen: &Screen| screen.paper.draw(&screen.ctx, screen.size(), 1.5, WALL).save(folder.join(format!("{name}.png"))).unwrap();
+    save("low", &screen);
+    screen.app.skipped = vec!["Discord didn’t want to close, so it’s still open".into(), "The second monitor isn’t there".into()];
+    screen.settle();
+    save("low with notes", &screen);
+}

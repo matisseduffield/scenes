@@ -32,7 +32,8 @@ impl Screen {
         let (tell, events) = mpsc::channel();
         let window = Window::of(&eframe::CreationContext::_new_kittest(ctx.clone()));
         let pc = Pretend::default();
-        let app = App::with(ctx.clone(), window, folder.clone(), Source::MadeUp(pc.clone()), events);
+        let mut app = App::with(ctx.clone(), window, folder.clone(), Source::MadeUp(pc.clone()), events);
+        app.free = || i32::MAX;
         Self { ctx, app, pc, tell, held: None, time: 0.0, texts: Vec::new(), paper: Paper::default(), delay: Duration::MAX, folder, dropped: Vec::new(), over: false }
     }
 
@@ -542,6 +543,35 @@ fn many_scenes_scroll() {
     screen.app.open_settings(Section::General);
     screen.settle();
     assert!(screen.has("About") && !screen.has("Quit"), "leaving is in the icon's own menu");
+}
+
+/// What a bar like Windows' own leaves on usual laptops: 1920 x 1080 at 200%, 1366 x 768 at 150% and at 125%.
+#[test]
+fn on_a_low_screen_all_of_the_popup_can_be_reached() {
+    let screens: [(f32, fn() -> i32, usize); 4] = [(2.0, || 1080 - 96 - 32, 4), (1.5, || 768 - 72 - 24, 4), (1.25, || 768 - 60 - 20, 5), (1.0, || 1080 - 48 - 16, 5)];
+    for (scale, free, seen) in screens {
+        let mut s = Screen::new(scale);
+        while s.app.kept.scenes.len() < 5 {
+            s.app.kept.add();
+        }
+        s.app.kept.scenes[4].name = "Lowest".into();
+        s.app.free = free;
+        s.open(false);
+        let fits = |s: &Screen| (s.app.whole().y - 2.0 * ROOM) * scale <= free() as f32 + 0.5;
+        assert!(fits(&s), "{} at {scale}", s.app.whole());
+        assert_eq!(s.app.in_view(), seen, "at {scale}");
+        // The last one is there after scrolling, and can be pressed.
+        s.frame(vec![E::PointerMoved(pos2(ROOM + 60.0, ROOM + 90.0))]);
+        s.frame(vec![E::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, -30.0), phase: egui::TouchPhase::Move, modifiers: Default::default() }]);
+        s.settle();
+        s.press("Lowest");
+        s.settle();
+        s.app.close();
+        // With something to say under them there's less room still.
+        s.app.skipped = vec!["Discord didn’t want to close, so it’s still open".into(), "The second monitor isn’t there".into()];
+        s.wait(0.1);
+        assert!(fits(&s), "{} at {scale}", s.app.whole());
+    }
 }
 
 #[test]

@@ -34,9 +34,22 @@ impl App {
         let inside = match self.page {
             Page::Menu => (if notice::offer(&self.updates).is_some() { 5.0 } else { 4.0 }) * OPTION + 2.0 * MARGIN,
             Page::News => notice::PAGE,
-            Page::Main => Self::cards_high(self.kept.scenes.len().min(MANY)) + (if self.adrift() { NOTE + GAP } else { 0.0 }) + self.skipped.iter().map(|words| self.note(words).1 + GAP).sum::<f32>() + 2.0 * PAD,
+            Page::Main => Self::cards_high(self.in_view()) + self.below(),
         };
         vec2(WIDTH, inside) + Vec2::splat(2.0 * ROOM)
+    }
+
+    /// What's under the cards, with the edge around all of it.
+    fn below(&self) -> f32 {
+        (if self.adrift() { NOTE + GAP } else { 0.0 }) + self.skipped.iter().map(|words| self.note(words).1 + GAP).sum::<f32>() + 2.0 * PAD
+    }
+
+    /// How many scenes are in view. With more, they scroll. On a low screen there's less room for them, or the last ones would be out of
+    /// reach below its edge.
+    pub(super) fn in_view(&self) -> usize {
+        let free = self.high as f32 / self.ctx.pixels_per_point() - self.below();
+        let fit = ((free + GAP) / (CARD_HIGH + GAP)).max(1.0) as usize;
+        self.kept.scenes.len().min(MANY).min(fit)
     }
 
     /// There's a way back, but no scene that's on, and so no card for it: the first switch was cut short, or that scene was removed.
@@ -50,21 +63,21 @@ impl App {
 
     pub(super) fn main(&mut self, ui: &mut egui::Ui, sheet: Rect) {
         let area = sheet.shrink(PAD);
-        let many = self.kept.scenes.len();
-        let cards = area.with_max_y(area.top() + Self::cards_high(many.min(MANY)));
+        let (many, seen) = (self.kept.scenes.len(), self.in_view());
+        let cards = area.with_max_y(area.top() + Self::cards_high(seen));
         let all = Self::cards_high(many);
         let ctx = ui.ctx().clone();
         let mut scroll = ctx.data(|d| d.get_temp::<f32>(rolled())).unwrap_or(0.0);
         let down = roll(ui, rolled().with("at"), &mut scroll, cards, all, CARD_HIGH + GAP);
         ctx.data_mut(|d| d.insert_temp(rolled(), scroll));
-        let inner = if many > MANY { part(ui, cards.expand(2.0)) } else { part(ui, ui.clip_rect()) };
+        let inner = if many > seen { part(ui, cards.expand(2.0)) } else { part(ui, ui.clip_rect()) };
         for (at, scene) in self.kept.scenes.clone().into_iter().enumerate() {
             let rect = Rect::from_min_size(cards.min + vec2(0.0, at as f32 * (CARD_HIGH + GAP) - down), vec2(cards.width(), CARD_HIGH));
             if rect.intersects(cards) {
                 self.scene_card(&inner, rect, &scene);
             }
         }
-        if many > MANY {
+        if many > seen {
             scroll_bar(ui.painter(), cards.expand2(vec2(7.0, 0.0)), all, down);
         }
         let mut below = cards.bottom() + GAP;
