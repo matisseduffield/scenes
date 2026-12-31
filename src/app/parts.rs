@@ -81,10 +81,27 @@ pub fn draw(painter: &Painter, at: Pos2, icon: Icon, size: f32, width: f32, ink:
     }
 }
 
-/// A drawing on a coloured tile.
-pub fn badge(painter: &Painter, middle: Pos2, icon: Icon, colour: Color32, size: f32) {
-    painter.rect_filled(Rect::from_center_size(middle, Vec2::splat(size)), round(size * 0.27), colour);
-    draw(painter, middle, icon, size * 0.62, 1.7, Color32::WHITE);
+/// What can be drawn in front of a row.
+#[derive(Clone, Copy)]
+pub enum Mark {
+    Of(Icon),
+    Headset,
+    Speaker,
+    Screen,
+}
+
+pub type Sign = Mark;
+
+/// The one colour of every icon. Only logos have their own, and what says how something is.
+pub const ICON: Color32 = QUIET;
+
+pub fn sign(painter: &Painter, middle: Pos2, mark: Sign, size: f32, ink: Color32) {
+    match mark {
+        Mark::Of(icon) => draw(painter, middle, icon, size * 0.92, 1.6, ink),
+        Mark::Headset => speaker_sketch(painter, middle, Speaker::Headset, size * 0.88, 1.5, ink),
+        Mark::Speaker => speaker_sketch(painter, middle, Speaker::Speakers, size, 1.5, ink),
+        Mark::Screen => sketch(painter, middle, &scenes::drawing::screen(16.0), size, 1.5, ink),
+    }
 }
 
 pub fn layout(painter: &Painter, words: &str, font: egui::FontId, wide: f32, ink: Color32) -> Arc<egui::Galley> {
@@ -117,6 +134,60 @@ pub fn write_mid(painter: &Painter, middle: Pos2, words: &str, font: egui::FontI
     let rect = Rect::from_min_size(start, galley.size());
     painter.galley(start, galley, ink);
     rect
+}
+
+/// How long someone has to point at a name before it sets off, how many points it then goes in a second, and how wide its soft end is.
+const STAYS: f64 = 0.35;
+const WALK: f32 = 45.0;
+const SOFT: f32 = 16.0;
+
+/// A name under a logo. One that's too long ends softly, and goes by once while someone points at it, until its end can be read.
+pub fn name_under(ui: &egui::Ui, id: Id, middle: Pos2, (words, size, ink): (&str, f32, Color32), wide: f32, pointed: bool) {
+    let (ctx, painter) = (ui.ctx(), ui.painter());
+    let galley = painter.layout_no_wrap(words.to_owned(), look::medium(size), ink);
+    let over = galley.size().x - wide;
+    let top = motion::near(ctx, middle.y - galley.size().y / 2.0);
+    if over <= 0.0 {
+        painter.galley(pos2(motion::near(ctx, middle.x - galley.size().x / 2.0), top), galley, ink);
+        return;
+    }
+    let line = Rect::from_center_size(middle, vec2(wide, galley.size().y + 4.0));
+    let gone = if pointed {
+        let now = ctx.input(|i| i.time);
+        let since = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
+        let long = f64::from(over / WALK).max(0.4);
+        let at = now - since - STAYS;
+        if at < 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(-at));
+        } else if at < long && !motion::calm() {
+            ctx.request_repaint();
+        }
+        // Slow at both ends.
+        let part = if motion::calm() { f32::from(at >= 0.0) } else { (at / long).clamp(0.0, 1.0) as f32 };
+        let gone = over * part * part * (3.0 - 2.0 * part);
+        motion::jump(ctx, id.with("gone"), gone);
+        gone
+    } else {
+        ctx.data_mut(|d| d.remove::<f64>(id));
+        motion::follow(ctx, id.with("gone"), 0.0, motion::SMOOTH)
+    };
+    let left = motion::near(ctx, line.left() - gone);
+    // As soft as there's still something behind that end.
+    let ends = [(line.left() - left, SOFT.min(gone)), (line.right() - left, SOFT.min(over - gone))];
+    painter.with_clip_rect(line.intersect(painter.clip_rect())).galley(pos2(left, top), softened(galley, ends), ink);
+}
+
+/// The letters themselves get fainter towards both ends, each at its place and that wide, so that it's right on any background.
+fn softened(mut galley: Arc<egui::Galley>, [left, right]: [(f32, f32); 2]) -> Arc<egui::Galley> {
+    let seen = |x: f32, (end, soft): (f32, f32), inwards: f32| if soft > 0.0 { ((x - end) * inwards / soft).clamp(0.0, 1.0) } else { 1.0 };
+    for row in &mut Arc::make_mut(&mut galley).rows {
+        let from = row.pos.x;
+        for corner in &mut Arc::make_mut(&mut row.row).visuals.mesh.vertices {
+            let x = from + corner.pos.x;
+            corner.color = corner.color.gamma_multiply(seen(x, left, 1.0) * seen(x, right, -1.0));
+        }
+    }
+    galley
 }
 
 #[derive(Clone)]
@@ -381,22 +452,19 @@ pub fn fade(ui: &egui::Ui, there: f32) -> egui::Ui {
 }
 
 pub fn card(painter: &Painter, rect: Rect) {
-    painter.rect_filled(rect, round(13.0), CARD);
+    painter.rect_filled(rect, round(14.0), CARD);
 }
 
 /// What's at the right of a line on a card.
 pub enum End {
-    Switch(bool),
     More,
-    /// What's chosen now, and there's more behind it.
-    Says(String, Color32),
     /// One of a list, of which one is chosen. With something to say about it.
     Pick(bool, &'static str),
 }
 
-/// One line of a card, with a coloured drawing in front. `below` if there's one above it on the same card.
-pub fn line(ui: &egui::Ui, rect: Rect, icon: Icon, colour: Color32, words: &str, end: End, below: bool) -> Response {
-    line_with(ui, rect, Id::unique(("line", words)), &|painter, middle| badge(painter, middle, icon, colour, 26.0), words, end, below)
+/// One line of a card, with a drawing in front. `below` if there's one above it on the same card.
+pub fn line(ui: &egui::Ui, rect: Rect, icon: Icon, words: &str, end: End, below: bool) -> Response {
+    line_with(ui, rect, Id::unique(("line", words)), &|painter, middle| sign(painter, middle, Mark::Of(icon), 18.0, ICON), words, end, below)
 }
 
 /// The same, with something else in front.
@@ -413,14 +481,7 @@ pub fn line_with(ui: &egui::Ui, rect: Rect, id: Id, mark: &dyn Fn(&Painter, Pos2
     write(painter, rect.left_center() + vec2(51.0, 0.0), words, medium(14.0), rect.width() * 0.6, TEXT);
     let right = rect.right_center() - vec2(13.0, 0.0);
     match end {
-        End::Switch(on) => toggle(ui, right - vec2(17.0, 0.0), answer.id, on),
         End::More => draw(painter, right - vec2(5.0, 0.0), Icon::Right, 14.0, 1.6, QUIET.lerp_to_gamma(TEXT, lit)),
-        End::Says(says, ink) => {
-            draw(painter, right - vec2(5.0, 0.0), Icon::Right, 14.0, 1.6, QUIET.lerp_to_gamma(TEXT, lit));
-            changing(painter, paged(answer.id.with("says")), &says, |painter, says| {
-                write_to(painter, right - vec2(20.0, 0.0), says, medium(13.5), rect.width() * 0.55, ink);
-            });
-        }
         End::Pick(on, says) => {
             let there = motion::turn(ctx, paged(answer.id.with("on")), on, motion::QUICK);
             if there > 0.0 {

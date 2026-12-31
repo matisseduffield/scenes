@@ -1708,6 +1708,8 @@ impl App {
 
     /// Lets go of what only the settings showed. What's on the popup stays, so that it opens at once.
     fn lighten(&mut self) {
+        // The app's own logo, which only these pages show.
+        self.ctx.data_mut(|d| d.remove_by_type::<TextureHandle>());
         // The settings may have been drawn smaller, and the popup isn't.
         let scale = self.ctx.pixels_per_point() / self.fitted;
         let card = (popup_page::WHOLE_CARD * scale).round();

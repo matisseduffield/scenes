@@ -109,7 +109,6 @@ fn original_scenes_are_the_ones_someone_began_with() {
     screen.app.kept.scenes[0].name = "Games".into();
     screen.app.kept.scenes[1].opens.clear();
     screen.settings(settings::Section::General);
-    screen.press("Advanced options");
     screen.press("Original scenes");
     screen.press("Replace");
     soon(&mut screen, "the original ones", |s| s.app.kept.scenes == first);

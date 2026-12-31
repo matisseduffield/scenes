@@ -6,16 +6,16 @@ use eframe::egui::Event as E;
 use scenes::backdrop::{Colours, Drawing, Frame, MOST};
 
 /// The round button on a scene's picture that opens the page.
-const DRESS: Pos2 = pos2(860.0 - 28.0 - 108.0, 28.0);
-const EDGE: f32 = 184.0 + 24.0;
+const DRESS: Pos2 = pos2(860.0 - 28.0 - 108.0, 33.0);
+const EDGE: f32 = 192.0 + 24.0;
 
 /// The middle of a tile: `line` 0 is for one's own, and 1 for the drawings if there's one line of one's own.
 fn tile(line: usize, at: usize) -> Pos2 {
-    pos2(EDGE + 92.0 + 33.0 + at as f32 * 76.0, 56.0 + 205.0 + 14.0 + 15.0 + 23.0 + line as f32 * 76.0)
+    pos2(EDGE + 92.0 + 33.0 + at as f32 * 76.0, 66.0 + 202.0 + 14.0 + 15.0 + 23.0 + line as f32 * 76.0)
 }
 
 fn colour(at: usize) -> Pos2 {
-    pos2(EDGE + 92.0 + 14.0 + at as f32 * 61.75, 56.0 + 205.0 + 14.0 + 2.0 * 76.0 + 28.0)
+    pos2(EDGE + 92.0 + 14.0 + at as f32 * 61.75, 66.0 + 202.0 + 14.0 + 2.0 * 76.0 + 28.0)
 }
 
 const PREVIEW: Pos2 = pos2(520.0, 160.0);
@@ -202,7 +202,6 @@ fn own_pictures_go_along_in_a_file() {
     let mut other = Screen::new(1.0);
     other.pc.change(|w| w.file = Some(file));
     other.settings(settings::Section::General);
-    other.press("Advanced options");
     other.press("Load scenes from a file");
     soon(&mut other, "loading", |s| !s.app.kept.pictures.is_empty());
     other.settle();
@@ -324,7 +323,7 @@ fn strayed(screen: &mut Screen, click: Pos2, at: Pos2) -> u8 {
 
 #[test]
 fn no_other_picture_flashes_by() {
-    const BACK: Pos2 = pos2(EDGE + 6.0, 28.0);
+    const BACK: Pos2 = pos2(EDGE + 6.0, 33.0);
     const BANNER: Pos2 = pos2(480.0, 8.0);
     const LARGE: Pos2 = pos2(480.0, 70.0);
     let mut screen = Screen::new(1.0);

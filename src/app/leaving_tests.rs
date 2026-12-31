@@ -255,7 +255,6 @@ fn a_game_is_picked_and_the_switch_comes_with_it() {
         (scene.starts.map(|app| app.name), scene.leaves)
     };
     screen.settings(Screen::scene("night"));
-    screen.press("Advanced options");
     screen.scroll_down();
     assert!(!screen.has("Go back when it closes"));
     let pick = |screen: &mut Screen, name: &str| {
@@ -289,6 +288,47 @@ fn a_game_is_picked_and_the_switch_comes_with_it() {
     screen.settle();
     screen.write("star");
     assert!(screen.has("Nothing found"));
+}
+
+/// Two that begin the same are only told apart by their ends.
+#[test]
+fn a_long_name_goes_by_while_it_is_pointed_at() {
+    const LONG: &str = "The Lantern Keeper 4: Old Harbour";
+    let mut screen = Screen::new(1.0);
+    screen.pc.change(|w| w.games.extend([LONG.into(), "The Lantern Keeper Two".into()]));
+    screen.settings(Screen::scene("night"));
+    screen.scroll_down();
+    screen.press("When an app starts");
+    screen.settle();
+    screen.write("lantern");
+    let shown = |screen: &Screen, name: &str| screen.texts.iter().find(|(t, _)| t == name).unwrap().1;
+    let ink = |screen: &mut Screen| {
+        // The first and last letters are at these edges, the soft end is fainter.
+        let rect = shown(screen, LONG);
+        let paper = screen.paper.draw(&screen.ctx, screen.size(), 1.0, Color32::BLACK);
+        let side = |from: f32| (from as u32..from as u32 + 6).flat_map(|x| (rect.top() as u32..rect.bottom() as u32).map(move |y| (x, y))).map(|(x, y)| paper.get_pixel(x, y).0[1]).max().unwrap();
+        (side(rect.left()), side(rect.right() - 6.0))
+    };
+    screen.point(pos2(400.0, 500.0));
+    // Only the bar in the search field blinks.
+    let still = |screen: &Screen| screen.delay > Duration::from_millis(100);
+    screen.wait(1.0);
+    assert!(still(&screen), "it rests while nobody points at it: {:?}", screen.delay);
+    let (left, right) = ink(&mut screen);
+    assert!(left > 110 && right < 90, "its end is soft: {left} {right}");
+    let there = shown(&screen, LONG).center();
+    screen.point(there);
+    screen.wait(8.0);
+    let (left, right) = ink(&mut screen);
+    assert!(left < 90 && right > 110, "and can be read now: {left} {right}");
+    assert!(still(&screen));
+    // Whoever goes away finds it as it was.
+    screen.point(pos2(400.0, 500.0));
+    screen.wait(1.0);
+    assert!(ink(&mut screen).0 > 110 && still(&screen));
+    // It's picked by a click as any other.
+    screen.press(LONG);
+    assert_eq!(screen.app.kept.scene("night").unwrap().starts.as_ref().map(|app| app.name.as_str()), Some(LONG));
 }
 
 #[test]

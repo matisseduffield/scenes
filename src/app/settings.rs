@@ -4,9 +4,13 @@ use super::*;
 use scenes::system::{Ask, Kind as Plays};
 
 mod desk;
+mod panes;
 pub(super) mod picture;
 
-const SIDE: f32 = 184.0;
+use Mark::Of;
+use panes::{IN, Panes, Rows, TITLE, WORDS};
+
+const SIDE: f32 = 192.0;
 const EDGE: f32 = 24.0;
 const GAP: f32 = 12.0;
 const BANNER: f32 = 112.0;
@@ -14,7 +18,7 @@ const BAR: Color32 = Color32::from_rgb(0x1B, 0x1D, 0x1F);
 const LOW: f32 = 142.0;
 const LINE: f32 = 46.0;
 /// From one line of the sidebar to the next.
-const STEP: f32 = 40.0;
+const STEP: f32 = 36.0;
 /// Room for one app on a card, and for one on the page where they're picked.
 const CELL: Vec2 = vec2(56.0, 64.0);
 const PICK: Vec2 = vec2(0.0, 88.0);
@@ -50,18 +54,15 @@ fn load(path: &std::path::Path) -> Result<(Vec<Scene>, Vec<Own>), String> {
     Ok((Kept::import(&bytes).map_err(str::to_owned)?, Kept::import_pictures(&bytes)))
 }
 
-/// What an output looks like, on a coloured tile.
+/// What an output or a microphone looks like.
 fn output_mark(painter: &Painter, middle: Pos2, kind: Plays) {
-    if kind == Plays::Mic {
-        return badge(painter, middle, Icon::Mic, RED, 26.0);
-    }
-    let (colour, lines) = match kind {
-        Plays::Gaming | Plays::Chat | Plays::Headset => (VIOLET, scenes::drawing::headset()),
-        Plays::Monitor => (BLUE, scenes::drawing::screen(16.0)),
-        Plays::Other | Plays::Mic => (ORANGE, scenes::drawing::speaker()),
+    let mark = match kind {
+        Plays::Mic => Mark::Of(Icon::Mic),
+        Plays::Gaming | Plays::Chat | Plays::Headset => Mark::Headset,
+        Plays::Monitor => Mark::Screen,
+        Plays::Other => Mark::Speaker,
     };
-    painter.rect_filled(Rect::from_center_size(middle, Vec2::splat(26.0)), round(7.0), colour);
-    sketch(painter, middle, &lines, 16.0, 1.6, Color32::WHITE);
+    sign(painter, middle, mark, 18.0, ICON);
 }
 
 /// Which list of apps is being picked for.
@@ -99,9 +100,8 @@ pub struct Settings {
     scroll: f32,
     /// Where the page was when a list was opened from it.
     left_at: f32,
-    advanced: bool,
-    /// Still on its way down to what the switch above brought.
-    down: bool,
+    /// Still on its way down to what a switch above brought, for this many frames after the page is as long as it gets.
+    down: u8,
     /// Whether taking the scene away has been asked about.
     sure: bool,
     picking: Option<Pick>,
@@ -129,6 +129,11 @@ pub struct Settings {
 pub fn turned() -> Id {
     Id::unique("page turned")
 }
+
+/// Where the words of a row begin, from the edge of the room below it.
+const UNDER: f32 = WORDS - IN + 2.0;
+/// How long it keeps going down after a switch.
+const DOWN: u8 = 3;
 
 /// How far a page has come in, from 0 to 1.
 fn arrived(ctx: &egui::Context) -> f32 {
@@ -186,7 +191,7 @@ fn search_box() -> Id {
 impl Settings {
     pub fn at(section: Section) -> Self {
         next_page();
-        Self { section, scroll: 0.0, left_at: 0.0, advanced: false, down: false, sure: false, picking: None, dressing: false, held: None, unkept: false, coming: 0, choosing: None, recording: None, timing: None, search: String::new(), naming: None, ghost: None, before: None, clock: None, desk: Default::default() }
+        Self { section, scroll: 0.0, left_at: 0.0, down: 0, sure: false, picking: None, dressing: false, held: None, unkept: false, coming: 0, choosing: None, recording: None, timing: None, search: String::new(), naming: None, ghost: None, before: None, clock: None, desk: Default::default() }
     }
 
     pub fn recording(&self) -> bool {
@@ -263,7 +268,7 @@ impl App {
             rise(ui, first, 8.0 * (1.0 - gone));
         }
         self.take_dropped(ui, room);
-        let close = pos2(all.right() - 28.0, 28.0);
+        let close = pos2(all.right() - 28.0, TITLE);
         let dark = motion::turn(&ctx, Id::unique("dark cross"), banner, motion::SMOOTH);
         ui.painter().circle_filled(close, 14.0, Color32::from_black_alpha((95.0 * dark) as u8));
         if icon_button(ui, close, 30.0, Icon::Cross, "Close").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) && !self.step_back() {
@@ -303,7 +308,7 @@ impl App {
             settings.before = own;
             // Back to where it was, and not to the top.
             settings.scroll = settings.left_at;
-            settings.down = starts;
+            settings.down = if starts { DOWN } else { 0 };
             motion::jump(&ctx, rolled(), settings.left_at);
             return true;
         }
@@ -325,7 +330,7 @@ impl App {
         let before = self.settings.as_ref().and_then(|s| if s.covered() { self.look_of(&section) } else { self.look_of(&s.section) }.or(if let Some(Ghost::Scene(look, ..)) = &s.ghost { Some(look.clone()) } else { None }));
         if let Some(settings) = &mut self.settings {
             settings.before = before;
-            (settings.section, settings.advanced, settings.picking, settings.choosing, settings.dressing) = (section, false, None, None, false);
+            (settings.section, settings.picking, settings.choosing, settings.dressing) = (section, None, None, false);
             settings.desk.close();
             settings.turn(&ctx);
         }
@@ -345,8 +350,9 @@ impl App {
         let painter = ui.painter();
         painter.rect_filled(side, 0.0, BAR);
         painter.vline(side.right() - 0.5, side.y_range(), Stroke::new(1.0, white(14)));
-        write(painter, pos2(20.0, 28.0), NAME, bold(16.0), 120.0, TEXT);
-        let place = |top: f32| Rect::from_min_size(pos2(10.0, top), vec2(SIDE - 21.0, 36.0));
+        own_logo(painter, pos2(33.0, TITLE), 28.0);
+        write(painter, pos2(56.0, TITLE), NAME, bold(16.0), 100.0, TEXT);
+        let place = |top: f32| Rect::from_min_size(pos2(10.0, top), vec2(SIDE - 21.0, 34.0));
         let row = |painter: &Painter, rect: Rect, id: Id, words: &str, on: bool, ink: Color32| {
             let answer = ui.interact(rect, id, Sense::click_and_drag());
             answer.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
@@ -354,13 +360,13 @@ impl App {
             let lit = near(&ctx, &answer);
             glow(painter, rect, 9.0, 26, here.max(0.45 * lit));
             focused(painter, rect, 9.0, &answer);
-            write(painter, rect.left_center() + vec2(48.0, 0.0), words, medium(14.0), 92.0, ink.lerp_to_gamma(TEXT, lit));
+            write(painter, rect.left_center() + vec2(48.0, 0.0), words, medium(14.0), 100.0, ink.lerp_to_gamma(TEXT, lit));
             answer
         };
         let now = self.settings.as_ref().map(|s| s.section.clone());
         // About keeps its place at the bottom, and everything else has to fit above it.
         let scenes = self.kept.scenes.clone();
-        let area = Rect::from_min_max(pos2(0.0, 52.0), pos2(SIDE - 1.0, 526.0));
+        let area = Rect::from_min_max(pos2(0.0, 61.0), pos2(SIDE - 1.0, 526.0));
         let all = (scenes.len() + 2) as f32 * STEP + 13.0;
         let mut scroll = ctx.data(|d| d.get_temp::<f32>(Id::unique("side"))).unwrap_or(0.0);
         let down = roll(ui, Id::unique("side at"), &mut scroll, area, all, STEP);
@@ -375,7 +381,7 @@ impl App {
                     let painter = &faded(painter, 1.0 - motion::ease(gone / motion::QUICK));
                     let rect = place(y + top);
                     self.view(painter, Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), vec2(30.0, 22.0)), 6.0, &look, false);
-                    write(painter, rect.left_center() + vec2(48.0, 0.0), &name, medium(14.0), 92.0, TEXT);
+                    write(painter, rect.left_center() + vec2(48.0, 0.0), &name, medium(14.0), 100.0, TEXT);
                 }
                 None => self.settings.as_mut().expect("it was there").ghost = None,
             }
@@ -388,7 +394,7 @@ impl App {
             let dragged = ctx.is_being_dragged(id);
             let mut rect = place(y + motion::follow(&ctx, id.with("y"), at as f32 * STEP, motion::QUICK));
             if let Some(pointer) = ctx.pointer_interact_pos().filter(|_| dragged) {
-                rect = place((pointer.y - 18.0).clamp(area.top(), area.bottom() - 36.0));
+                rect = place((pointer.y - 17.0).clamp(area.top(), area.bottom() - 34.0));
                 motion::jump(&ctx, id.with("y"), rect.top() - y);
                 let to = (((rect.center().y - y) / STEP).floor().max(0.0) as usize).min(scenes.len() - 1);
                 moved = moved.or((to != at).then_some((at, to)));
@@ -428,15 +434,17 @@ impl App {
         }
         painter.hline(20.0..=SIDE - 21.0, (y + 4.0).round() + 0.5, Stroke::new(1.0, white(14)));
         y += 13.0;
-        for (section, top, icon, colour, words) in [(Section::General, y, Icon::Sliders, GREY, "General"), (Section::About, 534.0, Icon::Info, GREY, "About")] {
+        for (section, top, icon, words) in [(Section::General, y, Icon::Sliders, "General"), (Section::About, 536.0, Icon::Info, "About")] {
             let rect = place(top);
             if section == Section::General && !there(rect) {
                 continue;
             }
-            if row(painter, rect, Id::unique(("page", words)), words, now.as_ref() == Some(&section), TEXT).clicked() {
+            let on = now.as_ref() == Some(&section);
+            if row(painter, rect, Id::unique(("page", words)), words, on, TEXT).clicked() {
                 self.go_to(section.clone());
             }
-            badge(painter, rect.left_center() + vec2(24.0, 0.0), icon, colour, 22.0);
+            let lit = motion::turn(&ctx, Id::unique(("page icon", words)), on, motion::QUICK);
+            sign(painter, rect.left_center() + vec2(24.0, 0.0), Mark::Of(icon), 18.0, ICON.lerp_to_gamma(TEXT, lit));
             if section == Section::About {
                 notice::spot(painter, rect.right_center() - vec2(17.0, 0.0), motion::turn(&ctx, Id::unique("spot"), self.updates.dot(), motion::QUICK));
             }
@@ -471,50 +479,51 @@ impl App {
         self.banner(ui, room.with_max_y(BANNER), scene);
     }
 
+    /// A page that may be longer than what's there. How long it is shows once it's drawn.
+    fn long_page(&mut self, ui: &mut egui::Ui, body: Rect, name: &str, inside: impl FnOnce(&mut Self, &egui::Ui, Rect) -> f32) {
+        let id = Id::unique(("how long", name));
+        let long = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+        let Some(settings) = &mut self.settings else { return };
+        if settings.down > 0 {
+            settings.scroll = f32::MAX;
+        }
+        let down = roll(ui, rolled(), &mut settings.scroll, body, long, 48.0);
+        let room = Rect::from_min_max(pos2(body.left() + EDGE, body.top() - down), pos2(body.right() - EDGE, body.bottom()));
+        let now = inside(self, ui, room) - room.top() + 14.0;
+        if (now - long).abs() > 0.01 {
+            ui.data_mut(|d| d.insert_temp(id, now));
+            ui.request_repaint();
+        } else if let Some(settings) = self.settings.as_mut().filter(|s| s.down > 0) {
+            settings.down -= 1;
+            ui.request_repaint();
+        }
+        scroll_bar(ui.painter(), body, now, down);
+    }
+
     fn sound_part(&mut self, ui: &mut egui::Ui, body: Rect, scene: &Scene) {
-        let ctx = ui.ctx().clone();
-        let wide = (body.width() - 2.0 * EDGE - GAP) / 2.0;
+        self.long_page(ui, body, &format!("sound {}", scene.id), |app, ui, room| app.sound_inside(ui, room, scene));
+    }
+
+    fn sound_inside(&mut self, ui: &egui::Ui, room: Rect, scene: &Scene) -> f32 {
         let card_high = |apps: usize| 52.0 + (apps + 1).div_ceil(5) as f32 * CELL.y;
         // Next to each other, so as high as each other.
         let high = card_high(scene.opens.len().max(scene.closes.len()));
-        let high = motion::follow(&ctx, Id::unique(("card high", &scene.id)), high, motion::SMOOTH);
-        let cards = LOW + GAP + high;
-        let Some(settings) = &mut self.settings else { return };
-        let open = motion::turn(&ctx, paged(Id::unique("advanced")), settings.advanced, motion::SMOOTH);
-        let clock = motion::turn(&ctx, Id::unique(("clock there", &scene.id)), scene.at.is_some(), motion::SMOOTH);
-        let leave = motion::turn(&ctx, Id::unique(("leave there", &scene.id)), scene.starts.is_some(), motion::SMOOTH);
-        let rows = 4.0 + clock + leave;
-        let more = LINE * (1.0 + rows * open);
-        let all = 14.0 + cards + GAP + more + 14.0;
-        if settings.down {
-            settings.scroll = f32::MAX;
-            settings.down = open < 1.0 || scene.at.is_some() && clock < 1.0 || scene.starts.is_some() && leave < 1.0;
-        }
-        let down = roll(ui, rolled(), &mut settings.scroll, body, all, 48.0);
-        let advanced = settings.advanced;
-
-        let top = body.top() + 14.0 - down;
-        let left = body.left() + EDGE;
-        let full = body.width() - 2.0 * EDGE;
-        self.sound_card(ui, Rect::from_min_size(pos2(left, top), vec2(full, LOW)), scene);
-        self.apps_card(ui, Rect::from_min_size(pos2(left, top + LOW + GAP), vec2(wide, high)), scene, Pick::Opens);
-        self.apps_card(ui, Rect::from_min_size(pos2(left + wide + GAP, top + LOW + GAP), vec2(wide, high)), scene, Pick::Closes);
-
-        let card_rect = Rect::from_min_size(pos2(left, top + cards + GAP), vec2(full, more));
-        card(ui.painter(), card_rect);
-        let row = |at: f32| Rect::from_min_size(card_rect.min + vec2(0.0, at * LINE), vec2(card_rect.width(), LINE));
-        if line(ui, row(0.0), Icon::Sliders, GREY, "Advanced options", End::Switch(advanced), false).clicked()
-            && let Some(settings) = &mut self.settings
-        {
-            settings.advanced ^= true;
-            settings.down = settings.advanced;
-        }
-        if open > 0.0 {
-            let inner = &mut part(ui, card_rect);
-            inner.multiply_opacity(open);
-            self.scene_rows(inner, &row, scene, clock, leave);
-        }
-        scroll_bar(ui.painter(), body, all, down);
+        let high = motion::follow(ui.ctx(), Id::unique(("card high", &scene.id)), high, motion::SMOOTH);
+        let mut panes = Panes::new(ui, room, room.top() + 14.0);
+        self.sound_card(ui, panes.room(LOW), scene);
+        let apps = panes.room(high);
+        let wide = (apps.width() - GAP) / 2.0;
+        self.apps_card(ui, apps.with_max_x(apps.left() + wide), scene, Pick::Opens);
+        self.apps_card(ui, apps.with_min_x(apps.right() - wide), scene, Pick::Closes);
+        panes.left("Keys and microphone", |rows| {
+            self.keys_row(rows, scene);
+            self.mic_row(rows, scene);
+        });
+        panes.right("By itself", |rows| {
+            self.clock_rows(rows, scene);
+            self.starts_rows(rows, scene);
+        });
+        panes.bottom()
     }
 
     fn banner(&mut self, ui: &mut egui::Ui, rect: Rect, scene: &Scene) {
@@ -555,7 +564,7 @@ impl App {
         }
         if running.is_none() {
             let ui = &fade(all, motion::fresh(all.ctx(), Id::unique("banner buttons"), ask, motion::SMOOTH));
-            let place = |at: f32| pos2(rect.right() - 28.0 - at * 36.0, 28.0);
+            let place = |at: f32| pos2(rect.right() - 28.0 - at * 36.0, TITLE);
             if round_button(ui, place(3.0), Icon::Picture, "Picture") {
                 self.dress();
                 return;
@@ -729,7 +738,7 @@ impl App {
 
     fn titled(&self, ui: &egui::Ui, rect: Rect, words: &str) {
         card(ui.painter(), rect);
-        write(ui.painter(), rect.min + vec2(14.0, 21.0), words, bold(13.5), 200.0, TEXT);
+        write(ui.painter(), rect.min + vec2(IN, 19.0), words, bold(13.0), 200.0, QUIET);
     }
 
     /// One of a few tiles, of which one counts. With the colour for what's on it.
@@ -738,13 +747,13 @@ impl App {
         let here = motion::turn(ui.ctx(), paged(answer.id.with("on")), on, motion::QUICK);
         let lit = near(ui.ctx(), &answer);
         let painter = ui.painter();
-        painter.rect_filled(rect, round(10.0), white((10.0 + 8.0 * lit) as u8));
+        painter.rect_filled(rect, round(11.0), Color32::from_rgb(0x2A, 0x2E, 0x31).lerp_to_gamma(RAISED, lit));
         if here > 0.0 {
             let grown = Rect::from_center_size(rect.center(), rect.size() * (0.86 + 0.14 * here));
-            painter.rect_filled(grown, round(10.0), BLUE.gamma_multiply(0.24 * here));
-            painter.rect_stroke(grown, round(10.0), Stroke::new(1.5, BLUE.gamma_multiply(here)), egui::StrokeKind::Inside);
+            painter.rect_filled(grown, round(11.0), Color32::from_rgb(0x1F, 0x2B, 0x40).gamma_multiply(here));
+            painter.rect_stroke(grown, round(11.0), Stroke::new(1.5, BLUE.gamma_multiply(here)), egui::StrokeKind::Inside);
         }
-        focused(painter, rect.expand(2.0), 12.0, &answer);
+        focused(painter, rect.expand(2.0), 13.0, &answer);
         (answer.clicked(), QUIET.lerp_to_gamma(TEXT, here.max(lit)))
     }
 
@@ -790,11 +799,12 @@ impl App {
             let new = new_here(&ctx, id);
             let ui = &fade(ui, new);
             self.app_tile(ui.painter(), middle, 36.0 * (0.6 + 0.4 * new), app);
-            write_mid(ui.painter(), pos2(cell.center().x, cell.top() + 51.0), &app.name, medium(11.5), CELL.x - 4.0, QUIET);
+            let pointed = ui.rect_contains_pointer(cell);
+            name_under(ui, id.with("name"), pos2(cell.center().x, cell.top() + 51.0), (&app.name, 11.5, QUIET), CELL.x - 4.0, pointed);
             // The cross that takes it off the card is there once it's pointed at.
             let corner = middle + vec2(16.0, -16.0);
             let cross = press(ui, Rect::from_center_size(corner, Vec2::splat(20.0)), id.with("remove"), &format!("Remove {} from {words}", app.name));
-            let there = motion::turn(ui.ctx(), id.with("there"), ui.rect_contains_pointer(cell) || cross.has_focus(), motion::QUICK);
+            let there = motion::turn(ui.ctx(), id.with("there"), pointed || cross.has_focus(), motion::QUICK);
             if there > 0.0 {
                 let fill = Color32::from_rgb(0x55, 0x5A, 0x5E).lerp_to_gamma(RED, near(ui.ctx(), &cross));
                 ui.painter().circle_filled(corner, 8.0 * there, fill.gamma_multiply(there));
@@ -867,75 +877,96 @@ impl App {
         ctx.memory_mut(|m| m.request_focus(search_box()));
     }
 
-    // ------------------------------------------------------------ a scene's rarer options
+    // ------------------------------------------------------------ keys, microphone and what brings a scene
 
-    fn scene_rows(&mut self, ui: &mut egui::Ui, row: &dyn Fn(f32) -> Rect, scene: &Scene, clock: f32, leave: f32) {
-        self.keys_row(ui, row(1.0), scene);
-        let (says, ink) = match &scene.mic {
-            None => ("Leave alone".into(), QUIET),
+    fn mic_row(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
+        let (says, wrong) = match &scene.mic {
+            None => ("Leave alone", None),
             Some(id) => match self.mics.iter().find(|m| m.id == *id) {
-                Some(mic) if mic.off => (format!("{}, switched off", mic.name), AMBER),
-                Some(mic) => (mic.name.clone(), QUIET),
-                None => ("Not found".into(), AMBER),
+                Some(mic) if mic.off => (mic.name.as_str(), Some("Switched off")),
+                Some(mic) => (mic.name.as_str(), None),
+                None => ("", Some("Not found")),
             },
         };
-        if line(ui, row(2.0), Icon::Mic, RED, "Microphone", End::Says(says, ink), true).clicked() {
+        if rows.line(Of(Icon::Mic), "Microphone", wrong.map(|wrong| (wrong, AMBER)), panes::End::More(says)).0.clicked() {
             self.choose_for(Choice::Mic(scene.id.clone()));
         }
-        let mut at = 3.0;
-        if line(ui, row(at), Icon::Clock, VIOLET, "At a set time", End::Switch(scene.at.is_some()), true).clicked() {
+    }
+
+    fn clock_rows(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
+        if rows.switch(Of(Icon::Clock), "At a set time", &mut scene.at.is_some()) {
             self.change(&scene.id, |s| s.at = if s.at.is_some() { None } else { Some(scene::At { minute: 22 * 60, days: 0x7F, until: None }) });
             if let Some(settings) = &mut self.settings {
                 settings.timing = None;
-                settings.down = scene.at.is_none();
+                settings.down = if scene.at.is_none() { DOWN } else { 0 };
             }
         }
-        at += 1.0;
         if let Some(settings) = &mut self.settings
             && scene.at.is_some()
         {
             settings.clock = scene.at;
         }
         // On its way out it still shows the time that was there.
-        if let Some(when) = scene.at.or(self.settings.as_ref().and_then(|s| s.clock)).filter(|_| clock > 0.0) {
-            let rect = row(at);
-            let inner = &mut part(ui, rect.with_max_y(rect.top() + LINE * clock));
-            inner.multiply_opacity(clock);
-            self.time_row(inner, rect, &scene.id, when);
-            at += clock;
-        }
-        let says = scene.starts.as_ref().map_or_else(|| "Off".into(), |app| app.name.clone());
-        let rect = row(at);
-        if line(ui, rect, Icon::Power, LEAF, "When an app starts", End::Says(says.clone(), QUIET), true).clicked() {
+        let Some(when) = scene.at.or(self.settings.as_ref().and_then(|s| s.clock)) else { return };
+        rows.now_and_then(&format!("clock {}", scene.id), scene.at.is_some(), |rows| {
+            let (times, days) = (rows.room(36.0), rows.room(40.0));
+            self.time_row(rows.ui(), times, &scene.id, when);
+            self.days_row(rows.ui(), days, &scene.id, when);
+        });
+    }
+
+    fn starts_rows(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
+        const LOGO: f32 = 22.0;
+        let words = "When an app starts";
+        let (answer, rect) = match &scene.starts {
+            Some(app) => rows.line(Of(Icon::Power), words, Some((&app.name, QUIET)), panes::End::More("")),
+            None => rows.line(Of(Icon::Power), words, None, panes::End::More("Off")),
+        };
+        if answer.clicked() {
             self.pick_for(Pick::Starts);
         }
         if let Some(app) = &scene.starts {
-            let ctx = ui.ctx().clone();
-            let there = motion::fresh(&ctx, Id::unique("starts logo"), (&scene.id, &app.name), motion::SMOOTH);
-            let long = layout(ui.painter(), &says, medium(13.5), rect.width() * 0.55, QUIET).size().x;
-            self.logo(&faded(ui.painter(), there), rect.right_center() - vec2(33.0 + long + 8.0 + 10.0, 0.0), 20.0, app, 1.0);
+            let there = motion::fresh(rows.ui().ctx(), Id::unique("starts logo"), (&scene.id, &app.name), motion::SMOOTH);
+            self.logo(&faded(rows.ui().painter(), there), rect.right_center() - vec2(IN + 18.0 + LOGO / 2.0, 0.0), LOGO, app, 1.0);
         }
-        // It belongs to the line above, so there's nothing between them.
-        if leave > 0.0 {
-            let rect = row(at + 1.0);
-            let inner = &mut part(ui, rect.with_max_y(rect.top() + LINE * leave));
-            inner.multiply_opacity(leave);
-            if line_with(inner, rect, Id::unique("leaves"), &|_, _| {}, "Go back when it closes", End::Switch(scene.leaves), false).clicked() && scene.starts.is_some() {
-                self.change(&scene.id, |s| s.leaves ^= true);
+        let mut leaves = scene.leaves;
+        rows.now_and_then(&format!("leaves {}", scene.id), scene.starts.is_some(), |rows| {
+            if rows.switch(Of(Icon::Undo), "Go back when it closes", &mut leaves) {
+                self.change(&scene.id, |s| s.leaves = leaves);
             }
-        }
+        });
     }
 
-    fn keys_row(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
+    fn keys_row(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
+        const PRESS: &str = "Press the keys";
+        const CROSS: f32 = 22.0;
+        let ui = rows.ui();
         let recording = self.settings.as_ref().and_then(|s| s.recording.clone());
-        let (says, ink) = match (&recording, scene.keys) {
-            (Some(wrong), _) if !wrong.is_empty() => (wrong.clone(), AMBER),
-            (Some(_), _) => ("Press the keys".into(), TEXT),
-            (None, Some(keys)) if self.taken.contains(&scene.id) => (format!("{}, taken", keys.says()), AMBER),
-            (None, Some(keys)) => (keys.says(), QUIET),
-            (None, None) => ("Off".into(), QUIET),
+        let set = scene.keys.map(|keys| keys.says().replace(' ', " + "));
+        let pill = layout(ui.painter(), PRESS, bold(12.5), 200.0, TEXT).size().x + 22.0;
+        let wrong = match &recording {
+            Some(wrong) if !wrong.is_empty() => Some(wrong.as_str()),
+            None if self.taken.contains(&scene.id) => Some("Something else has these"),
+            _ => None,
         };
-        if line(ui, rect, Icon::Keys, BLUE, "Shortcut", End::Says(says, ink), true).clicked() {
+        let end = match &set {
+            _ if recording.is_some() => panes::End::Own(PRESS, pill),
+            Some(keys) => panes::End::Own(keys, panes::keys_width(ui.painter(), keys) + CROSS),
+            None => panes::End::Says("Off"),
+        };
+        let (answer, rect) = rows.line(Of(Icon::Keys), "Shortcut", wrong.map(|wrong| (wrong, AMBER)), end);
+        let right = rect.right_center() - vec2(IN - 1.0, 0.0);
+        if recording.is_some() {
+            let place = Rect::from_min_max(right - vec2(pill, 13.0), right + vec2(0.0, 13.0));
+            ui.painter().rect(place, round(8.0), BLUE.gamma_multiply(0.22), Stroke::new(1.0, BLUE), egui::StrokeKind::Inside);
+            write_mid(ui.painter(), place.center(), PRESS, bold(12.5), pill, TEXT);
+        } else if let Some(keys) = &set {
+            panes::keys(ui.painter(), right - vec2(CROSS, 0.0), keys, TEXT);
+            if icon_button(ui, right - vec2(7.0, 0.0), 24.0, Icon::Cross, "No shortcut").clicked() {
+                return self.change(&scene.id, |s| s.keys = None);
+            }
+        }
+        if answer.clicked() {
             // The keys that are in use now have to come through as well.
             if recording.is_none() { drop(self.set_keys(&[])) } else { self.listen() }
             if let Some(settings) = &mut self.settings {
@@ -1088,23 +1119,30 @@ impl App {
         }
     }
 
-    /// The time in a box, when it's over again if it is, and a round button for every day.
-    fn time_row(&mut self, ui: &mut egui::Ui, rect: Rect, id: &str, when: scene::At) {
-        let ctx = ui.ctx().clone();
-        let field = Rect::from_min_size(pos2(rect.left() + 51.0, rect.center().y - 15.0), vec2(74.0, 30.0));
+    /// The time in a box, and when it's over again if it is.
+    fn time_row(&mut self, ui: &egui::Ui, rect: Rect, id: &str, when: scene::At) {
+        let ui = &mut part(ui, rect.expand(3.0));
+        let field = Rect::from_min_size(pos2(rect.left() + UNDER, rect.center().y - 15.0), vec2(74.0, 30.0));
         ui.painter().rect_filled(field, round(9.0), white(16));
         self.time_field(ui, field.shrink2(vec2(12.0, 0.0)), field, id, false, when.minute);
         let middle = pos2(field.right() + 17.0, field.center().y);
         paint::line(ui.painter(), &[middle - vec2(5.0, 0.0), middle + vec2(5.0, 0.0)], false, 1.4, QUIET);
         paint::line(ui.painter(), &[middle + vec2(1.0, -4.0), middle + vec2(5.0, 0.0), middle + vec2(1.0, 4.0)], false, 1.4, QUIET);
         self.end_field(ui, pos2(field.right() + 34.0, field.center().y), id, when);
+    }
+
+    /// A round button for every day.
+    fn days_row(&mut self, ui: &egui::Ui, rect: Rect, id: &str, when: scene::At) {
+        const SIZE: f32 = 14.0;
+        let ctx = ui.ctx();
+        let (first, last) = (rect.left() + UNDER + SIZE, rect.right() - 1.0 - SIZE);
         for (day, letter) in ["M", "T", "W", "T", "F", "S", "S"].into_iter().enumerate() {
-            let middle = pos2(rect.right() - 13.0 - 14.0 - (6 - day) as f32 * 34.0, rect.center().y);
+            let middle = pos2(egui::lerp(first..=last, day as f32 / 6.0), rect.center().y);
             let bit = 1u8 << day;
             let answer = press(ui, Rect::from_center_size(middle, Vec2::splat(30.0)), Id::unique(("day", day)), letter);
-            let on = motion::turn(&ctx, paged(answer.id.with("on")), when.days & bit != 0, motion::QUICK);
-            ui.painter().circle_filled(middle, 14.0, white((12.0 + 12.0 * near(&ctx, &answer)) as u8));
-            ui.painter().circle_filled(middle, 14.0 * on, BLUE);
+            let on = motion::turn(ctx, paged(answer.id.with("on")), when.days & bit != 0, motion::QUICK);
+            ui.painter().circle_filled(middle, SIZE, white((12.0 + 12.0 * near(ctx, &answer)) as u8));
+            ui.painter().circle_filled(middle, SIZE * on, BLUE);
             write_mid(ui.painter(), middle, letter, bold(12.5), 20.0, QUIET.lerp_to_gamma(TEXT, on));
             // One day has to stay.
             if answer.clicked() && when.days ^ bit != 0 {
@@ -1136,7 +1174,7 @@ impl App {
     fn pick(&mut self, ui: &mut egui::Ui, room: Rect, scene: &Scene, what: Pick) {
         let ctx = ui.ctx().clone();
         let left = room.left() + EDGE;
-        if icon_button(ui, pos2(left + 6.0, 28.0), 30.0, Icon::Left, "Back").clicked() {
+        if icon_button(ui, pos2(left + 6.0, TITLE), 30.0, Icon::Left, "Back").clicked() {
             self.step_back();
             return;
         }
@@ -1145,8 +1183,8 @@ impl App {
             Pick::Closes => "closes",
             Pick::Starts => "comes with",
         });
-        write(ui.painter(), pos2(left + 30.0, 28.0), &words, bold(20.0), 260.0, TEXT);
-        let field = Rect::from_min_max(pos2(room.right() - 292.0, 11.0), pos2(room.right() - 56.0, 45.0));
+        write(ui.painter(), pos2(left + 30.0, TITLE), &words, bold(20.0), 260.0, TEXT);
+        let field = Rect::from_min_max(pos2(room.right() - 292.0, 16.0), pos2(room.right() - 56.0, 50.0));
         ui.painter().rect_filled(field, round(10.0), white(16));
         draw(ui.painter(), field.left_center() + vec2(18.0, 0.0), Icon::Search, 15.0, 1.5, QUIET);
         let Some(settings) = &mut self.settings else { return };
@@ -1154,7 +1192,7 @@ impl App {
             settings.scroll = 0.0;
         }
         let search = settings.search.trim().to_lowercase();
-        let body = room.with_min_y(60.0);
+        let body = room.with_min_y(62.0);
         let loaded = motion::fresh(&ctx, Id::unique("apps there"), self.apps.is_some(), motion::SMOOTH);
         let Some(apps) = &self.apps else {
             return spinner(ui, body.center(), 26.0, TEXT);
@@ -1189,7 +1227,8 @@ impl App {
             focused(painter, cell.shrink2(vec2(3.0, 2.0)), 12.0, &answer);
             let middle = pos2(cell.center().x, cell.top() + 35.0);
             self.app_tile(painter, middle, 46.0, app);
-            write_mid(painter, pos2(cell.center().x, cell.top() + 72.0), &app.name, medium(12.0), wide - 12.0, QUIET.lerp_to_gamma(TEXT, here));
+            let said = (app.name.as_str(), 12.0, QUIET.lerp_to_gamma(TEXT, here));
+            name_under(&inner, answer.id.with("name"), pos2(cell.center().x, cell.top() + 72.0), said, wide - 12.0, answer.hovered() || answer.has_focus());
             if here > 0.0 {
                 painter.rect_stroke(Rect::from_center_size(middle, Vec2::splat(46.0)), round(12.0), Stroke::new(1.5, BLUE.gamma_multiply(here)), egui::StrokeKind::Inside);
                 let corner = middle + vec2(20.0, -20.0);
@@ -1225,173 +1264,136 @@ impl App {
     // ------------------------------------------------------------ general and about
 
     fn general(&mut self, ui: &egui::Ui, room: Rect) {
-        let ctx = ui.ctx().clone();
-        let left = room.left() + EDGE;
-        write(ui.painter(), pos2(left, 28.0), "General", bold(20.0), 300.0, TEXT);
-        let body = room.with_min_y(56.0);
-        let Some(settings) = &mut self.settings else { return };
-        let (advanced, sure) = (settings.advanced, settings.sure);
-        let open = motion::turn(&ctx, paged(Id::unique("general advanced")), advanced, motion::SMOOTH);
-        const ROWS: f32 = 7.0;
-        let all = 6.0 + LINE * (6.0 + ROWS * open) + 2.0 * GAP + 20.0;
-        if settings.down {
-            settings.scroll = f32::MAX;
-            settings.down = open < 1.0;
-        }
-        let down = roll(ui, rolled(), &mut settings.scroll, body, all, 48.0);
-        let ui = &part(ui, body);
-        let mut top = body.top() + 6.0 - down;
-        let mut card_of = |rows: f32| {
-            let rect = Rect::from_min_size(pos2(left, top), vec2(room.width() - 2.0 * EDGE, rows * LINE));
-            card(ui.painter(), rect);
-            top = rect.bottom() + GAP;
-            rect
-        };
-        let row = |card: Rect, at: usize| Rect::from_min_size(card.min + vec2(0.0, at as f32 * LINE), vec2(card.width(), LINE));
+        write(ui.painter(), pos2(room.left() + EDGE, TITLE), "General", bold(20.0), 300.0, TEXT);
+        let body = room.with_min_y(panes::TOP - 6.0);
+        self.long_page(&mut part(ui, body), body, "general", |app, ui, room| app.general_inside(ui, room));
+    }
 
-        let sound = card_of(2.0);
-        for (at, (which, words)) in [(Speaker::Headset, "Headset"), (Speaker::Speakers, "Speakers")].into_iter().enumerate() {
-            let could = switch::could_be(&self.outputs, which, self.chosen(which));
-            let end = match could[..] {
-                _ if self.outputs.is_empty() => End::More,
-                [] => End::Says("Not found".into(), AMBER),
-                [one] if one.off => End::Says(format!("{}, switched off", one.name), AMBER),
-                [one] => End::Says(one.name.clone(), QUIET),
-                [one, ..] if one.off => End::Says("Switched off".into(), AMBER),
-                _ => End::Says("Choose".into(), AMBER),
-            };
-            let mark = |painter: &Painter, middle: Pos2| output_mark(painter, middle, if which == Speaker::Headset { Plays::Headset } else { Plays::Other });
-            if line_with(ui, row(sound, at), Id::unique(("output for", words)), &mark, words, end, at > 0).clicked() {
-                self.choose_for(Choice::Output(which));
+    fn general_inside(&mut self, ui: &egui::Ui, room: Rect) -> f32 {
+        let mut panes = Panes::new(ui, room, room.top() + 6.0);
+        panes.left("Sound", |rows| {
+            for (which, mark, words) in [(Speaker::Headset, Mark::Headset, "Headset"), (Speaker::Speakers, Mark::Speaker, "Speakers")] {
+                let could = switch::could_be(&self.outputs, which, self.chosen(which));
+                let (name, wrong) = match could[..] {
+                    _ if self.outputs.is_empty() => ("", None),
+                    [] => ("", Some("Not found")),
+                    [one] => (one.name.as_str(), one.off.then_some("Switched off")),
+                    [one, ..] if one.off => ("", Some("Switched off")),
+                    _ => ("", Some("Choose one")),
+                };
+                if rows.line(mark, words, wrong.map(|wrong| (wrong, AMBER)), panes::End::More(name)).0.clicked() {
+                    self.choose_for(Choice::Output(which));
+                }
             }
-        }
-
-        let usual = card_of(3.0);
-        if line(ui, row(usual, 0), Icon::Windows, BLUE, "Start with Windows", End::Switch(self.along), false).clicked() {
-            self.flip_along();
-        }
-        if line(ui, row(usual, 1), Icon::Shield, LEAF, "Ask before closing apps", End::Switch(self.kept.ask), true).clicked() {
-            self.kept.ask ^= true;
-            self.keep();
-        }
-        self.sounds_row(ui, row(usual, 2));
-
-        let rare = card_of(1.0 + ROWS * open);
-        if line(ui, row(rare, 0), Icon::Sliders, GREY, "Advanced options", End::Switch(advanced), false).clicked()
-            && let Some(settings) = &mut self.settings
-        {
-            settings.advanced ^= true;
-            (settings.down, settings.sure) = (settings.advanced, false);
-        }
-        if open > 0.0 {
-            let inner = &mut part(ui, rare);
-            inner.multiply_opacity(open);
-            self.patience_row(inner, row(rare, 1));
-            if line(inner, row(rare, 2), Icon::Eye, BLUE, "Details on cards", End::Switch(self.kept.details), true).clicked() {
-                self.kept.details ^= true;
+        });
+        panes.left("Scenes", |rows| {
+            if rows.switch(Of(Icon::Windows), "Start with Windows", &mut self.along.clone()) {
+                self.flip_along();
+            }
+            if rows.switch(Of(Icon::Eye), "Details on cards", &mut self.kept.details) {
                 self.keep();
             }
-            if line(inner, row(rare, 3), Icon::Message, LEAF, "Message when one switches by itself", End::Switch(self.kept.tell), true).clicked() {
-                self.kept.tell ^= true;
-                self.keep();
-            }
-            if line(inner, row(rare, 4), Icon::Swap, VIOLET, "Animations", End::Switch(!self.kept.still), true).clicked() {
+            if rows.switch(Of(Icon::Swap), "Animations", &mut !self.kept.still) {
                 self.kept.still ^= true;
                 motion::settle(self.kept.still);
                 self.keep();
             }
-            if line(inner, row(rare, 5), Icon::Down, GREY, "Save scenes to a file", End::More, true).clicked() {
-                let file = self.kept.export();
-                self.ask(move |pc, tell| {
-                    if let Some(path) = pc.ask_file(Ask::Save) {
-                        tell(Found::Saved(scenes::disk::write(&path, &file).map_err(|why| format!("Not saved. {why}"))));
-                    }
-                });
+            self.sounds_rows(rows);
+        });
+        panes.right("Switching", |rows| {
+            if rows.switch(Of(Icon::Shield), "Ask before closing apps", &mut self.kept.ask) {
+                self.keep();
             }
-            if line(inner, row(rare, 6), Icon::Folder, ORANGE, "Load scenes from a file", End::More, true).clicked() {
-                self.ask(|pc, tell| {
-                    if let Some(path) = pc.ask_file(Ask::Load) {
-                        tell(Found::Loaded(load(&path)));
-                    }
-                });
+            const WAITS: [u8; 4] = [5, 8, 15, 30];
+            let on = WAITS.iter().position(|seconds| *seconds == self.kept.patience);
+            if let Some(to) = rows.choose(Of(Icon::Clock), "Wait for apps to close", &["5 s", "8 s", "15 s", "30 s"], on) {
+                self.kept.patience = WAITS[to];
+                self.keep();
             }
-            let last = row(rare, 7);
-            if !sure {
-                if line(inner, last, Icon::Undo, RED, "Original scenes", End::More, true).clicked()
-                    && let Some(settings) = &mut self.settings
-                {
-                    settings.sure = true;
+            if rows.switch(Of(Icon::Message), "Message when it’s automatic", &mut self.kept.tell) {
+                self.keep();
+            }
+        });
+        panes.right("Your scenes", |rows| self.file_rows(rows));
+        panes.bottom()
+    }
+
+    /// Saving the scenes, loading others and going back to the first ones.
+    fn file_rows(&mut self, rows: &mut Rows<'_>) {
+        if rows.more(Of(Icon::Down), "Save scenes to a file", "") {
+            let file = self.kept.export();
+            self.ask(move |pc, tell| {
+                if let Some(path) = pc.ask_file(Ask::Save) {
+                    tell(Found::Saved(scenes::disk::write(&path, &file).map_err(|why| format!("Not saved. {why}"))));
                 }
-            } else {
-                let painter = inner.painter();
-                painter.hline(last.left() + 14.0..=last.right(), last.top(), Stroke::new(1.0, white(14)));
-                badge(painter, last.left_center() + vec2(26.0, 0.0), Icon::Undo, RED, 26.0);
-                write(painter, last.left_center() + vec2(51.0, 0.0), "Replace all your scenes?", medium(14.0), 260.0, TEXT);
-                let answer = self.answers(inner, last.right_center() - vec2(13.0, 0.0), [("Replace", Kind::Danger), ("Keep", Kind::Quiet)]);
-                if let Some(yes) = answer {
-                    if let Some(settings) = &mut self.settings {
-                        settings.sure = false;
-                    }
-                    if yes {
-                        if self.kept.gentle {
-                            self.ask(|pc, tell| tell(Found::Original(Kept::gentle(&pc.apps()))));
-                        } else {
-                            self.replace(Kept::default().scenes, ORIGINAL);
-                        }
-                    }
+            });
+        }
+        if rows.more(Of(Icon::Folder), "Load scenes from a file", "") {
+            self.ask(|pc, tell| {
+                if let Some(path) = pc.ask_file(Ask::Load) {
+                    tell(Found::Loaded(load(&path)));
                 }
+            });
+        }
+        let sure = self.settings.as_ref().is_some_and(|s| s.sure);
+        if sure {
+            rows.bare(Of(Icon::Undo), "Replace all your scenes?");
+        } else if rows.more(Of(Icon::Undo), "Original scenes", "")
+            && let Some(settings) = &mut self.settings
+        {
+            settings.sure = true;
+        }
+        let mut answer = None;
+        rows.now_and_then("replace", sure, |rows| answer = self.pair(rows, [("Replace", Kind::Danger), ("Keep", Kind::Quiet)]));
+        let Some(yes) = answer else { return };
+        if let Some(settings) = &mut self.settings {
+            settings.sure = false;
+        }
+        if !yes {
+            return;
+        }
+        if self.kept.gentle {
+            self.ask(|pc, tell| tell(Found::Original(Kept::gentle(&pc.apps()))));
+        } else {
+            self.replace(Kept::default().scenes, ORIGINAL);
+        }
+    }
+
+    /// Two buttons side by side below a question, the first one meaning yes.
+    fn pair(&self, rows: &mut Rows<'_>, answers: [(&str, Kind); 2]) -> Option<bool> {
+        let place = panes::across(rows.room(38.0), 2);
+        let mut answer = None;
+        for (at, (words, kind)) in answers.into_iter().enumerate() {
+            if button(rows.ui(), place(at).with_max_y(place(at).top() + 32.0), Id::unique(("answer", at)), words, None, kind, true) {
+                answer = Some(at == 0);
             }
         }
-        scroll_bar(ui.painter(), body, all, down);
+        answer
     }
 
     /// The switch for the sounds, and once that's on how loud they are and a button to hear them.
-    fn sounds_row(&mut self, ui: &egui::Ui, rect: Rect) {
-        if line(ui, rect, Icon::Bars, VIOLET, "Sounds", End::Switch(self.kept.sounds), true).clicked() {
-            self.kept.sounds ^= true;
+    fn sounds_rows(&mut self, rows: &mut Rows<'_>) {
+        if rows.switch(Mark::Speaker, "Sounds", &mut self.kept.sounds) {
             self.keep();
             self.cue(Cue::Done);
         }
-        let there = motion::turn(ui.ctx(), Id::unique("sounds there"), self.kept.sounds, motion::QUICK);
-        if there <= 0.0 || !self.kept.sounds {
-            return;
-        }
-        let ui = &fade(ui, there);
-        let y = rect.center().y;
-        let hear = pos2(rect.right() - 322.0, y);
-        ui.painter().circle_filled(hear, 13.0, white(16));
-        if icon_button(ui, hear, 26.0, Icon::Play, "Hear them").clicked() {
-            self.cue(Cue::All);
-        }
-        let was = self.kept.loud;
-        let bar = Rect::from_min_max(pos2(rect.right() - 296.0, y - 11.0), pos2(rect.right() - 104.0, y + 11.0));
-        let done = slider(ui, bar, Id::unique("loud bar"), "Sound volume", &mut self.kept.loud);
-        write_to(ui.painter(), pos2(rect.right() - 62.0, y), &self.kept.loud.to_string(), medium(13.5), 40.0, TEXT);
-        if done {
-            self.keep();
-            // What it's like now.
-            self.cue(Cue::Done);
-        } else if was != self.kept.loud {
-            ui.ctx().request_repaint();
-        }
-    }
-
-    /// How many seconds an app gets to close.
-    fn patience_row(&mut self, ui: &egui::Ui, rect: Rect) {
-        let painter = ui.painter();
-        painter.hline(rect.left() + 14.0..=rect.right(), rect.top(), Stroke::new(1.0, white(14)));
-        badge(painter, rect.left_center() + vec2(26.0, 0.0), Icon::Clock, ORANGE, 26.0);
-        write(painter, rect.left_center() + vec2(51.0, 0.0), "Wait for apps to close", medium(14.0), 260.0, TEXT);
-        for (at, seconds) in [30u8, 15, 8, 5].into_iter().enumerate() {
-            let words = format!("{seconds} s");
-            let chip = Rect::from_center_size(pos2(rect.right() - 13.0 - 23.0 - at as f32 * 52.0, rect.center().y), vec2(46.0, 28.0));
-            let (clicked, ink) = self.choice(ui, chip, ("wait", &words), &words, self.kept.patience == seconds);
-            write_mid(ui.painter(), chip.center(), &words, bold(12.5), 44.0, ink);
-            if clicked {
-                self.kept.patience = seconds;
-                self.keep();
+        rows.now_and_then("volume", self.kept.sounds, |rows| {
+            let rect = rows.bare(Of(Icon::Bars), "Volume");
+            let (ui, y) = (rows.ui(), rect.center().y);
+            if icon_button(ui, pos2(rect.right() - 26.0, y), 26.0, Icon::Play, "Hear them").clicked() {
+                self.cue(Cue::All);
             }
-        }
+            let was = self.kept.loud;
+            let bar = Rect::from_min_max(pos2(rect.left() + 110.0, y - 11.0), pos2(rect.right() - 48.0, y + 11.0));
+            let done = slider(ui, bar, Id::unique("loud bar"), "Sound volume", &mut self.kept.loud);
+            if done {
+                self.keep();
+                // What it's like now.
+                self.cue(Cue::Done);
+            } else if was != self.kept.loud {
+                ui.ctx().request_repaint();
+            }
+        });
     }
 
     fn choose_for(&mut self, what: Choice) {
@@ -1415,7 +1417,7 @@ impl App {
     /// Every output or microphone there is, to say which one is meant.
     fn choose(&mut self, ui: &egui::Ui, room: Rect, what: Choice) {
         let left = room.left() + EDGE;
-        if icon_button(ui, pos2(left + 6.0, 28.0), 30.0, Icon::Left, "Back").clicked() {
+        if icon_button(ui, pos2(left + 6.0, TITLE), 30.0, Icon::Left, "Back").clicked() {
             self.step_back();
             return;
         }
@@ -1426,14 +1428,14 @@ impl App {
             }
             Choice::Mic(id) => ("Microphone", self.mics.clone(), self.kept.scene(id).and_then(|s| s.mic.clone())),
         };
-        write(ui.painter(), pos2(left + 30.0, 28.0), title, bold(20.0), 260.0, TEXT);
+        write(ui.painter(), pos2(left + 30.0, TITLE), title, bold(20.0), 260.0, TEXT);
         all_of_them.sort_by_key(|o| o.off);
         let first = usize::from(matches!(what, Choice::Mic(_)));
         if all_of_them.is_empty() && first == 0 {
             write_mid(ui.painter(), room.center(), "No outputs found", bold(14.5), 300.0, QUIET);
             return;
         }
-        let body = room.with_min_y(56.0);
+        let body = room.with_min_y(panes::TOP - 6.0);
         let high = (all_of_them.len() + first) as f32 * LINE;
         let all = 6.0 + high + 20.0;
         let Some(settings) = &mut self.settings else { return };
@@ -1445,8 +1447,7 @@ impl App {
         let mut picked = None;
         if first == 1 {
             let mark = |painter: &Painter, middle: Pos2| {
-                painter.rect_filled(Rect::from_center_size(middle, Vec2::splat(26.0)), round(7.0), GREY);
-                leave_mark(painter, middle, 16.0, 1.6, Color32::WHITE);
+                leave_mark(painter, middle, 16.0, 1.5, ICON);
             };
             if line_with(&inner, row(0), Id::unique("leave"), &mark, "Leave alone", End::Pick(meant.is_none(), ""), false).clicked() {
                 picked = Some(None);
@@ -1491,15 +1492,15 @@ impl App {
             let (scenes, screens) = (self.kept.scenes.len(), self.here.as_ref().map_or(1, |(_, connected)| *connected));
             let on = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).map_or_else(|| "None".to_owned(), |scene| scene.name.clone());
             let tiles = [
-                (Some(Icon::Copy), VIOLET, scenes.to_string(), if scenes == 1 { "Scene" } else { "Scenes" }),
-                (Some(Icon::Play), LEAF, on, "On now"),
-                (None, BLUE, screens.to_string(), if screens == 1 { "Screen" } else { "Screens" }),
+                (Some(Icon::Copy), scenes.to_string(), if scenes == 1 { "Scene" } else { "Scenes" }),
+                (Some(Icon::Play), on, "On now"),
+                (None, screens.to_string(), if screens == 1 { "Screen" } else { "Screens" }),
             ];
-            for (at, (icon, colour, first, then)) in tiles.into_iter().enumerate() {
+            for (at, (icon, first, then)) in tiles.into_iter().enumerate() {
                 let rect = Rect::from_min_size(pos2(left + at as f32 * (wide + 10.0), top), vec2(wide, 104.0));
                 card(painter, rect);
                 match icon {
-                    Some(icon) => badge(painter, rect.min + vec2(27.0, 27.0), icon, colour, 26.0),
+                    Some(icon) => sign(painter, rect.min + vec2(27.0, 27.0), Mark::Of(icon), 18.0, ICON),
                     None => output_mark(painter, rect.min + vec2(27.0, 27.0), Plays::Monitor),
                 }
                 write(painter, rect.min + vec2(14.0, 62.0), &first, bold(17.0), wide - 28.0, TEXT);
@@ -1509,7 +1510,7 @@ impl App {
         notice::switch(ui, place(114.0, notice::SWITCH), &self.updates);
         let rect = place(124.0 + notice::SWITCH, LINE);
         card(painter, rect);
-        if line(ui, rect, Icon::Folder, BLUE, "Files", End::More, false).clicked() {
+        if line(ui, rect, Icon::Folder, "Files", End::More, false).clicked() {
             platform::show_folder(&self.folder);
         }
     }

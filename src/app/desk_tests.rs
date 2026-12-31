@@ -30,10 +30,10 @@ fn slider(screen: &Screen, number: &str) -> (Pos2, Pos2) {
 #[test]
 fn everything_about_screens_starts_off() {
     let screen = page("play");
-    assert!(["Brightness", "Screens on", "Put windows back", "Advanced options"].iter().all(|w| screen.has(w)));
+    assert!(["Brightness", "Screens on", "Put windows back", "Fade if it comes by itself"].iter().all(|w| screen.has(w)));
     let scene = &screen.app.kept.scenes[0];
     assert_eq!((scene.bright, scene.puts, scene.fade, scene.dusk.is_none()), (None, false, 0, true));
-    assert!(!screen.has("Fade slowly") && !screen.log().iter().any(|l| l.starts_with("bright") || l.starts_with("put")));
+    assert!(!screen.log().iter().any(|l| l.starts_with("bright") || l.starts_with("put")));
 }
 
 #[test]
@@ -110,7 +110,6 @@ fn windows_are_saved_in_one_click() {
 #[test]
 fn the_rarer_screen_options_are_kept() {
     let mut screen = page("night");
-    screen.press("Advanced options");
     screen.settle();
     screen.press("30 min");
     screen.press("Dim by itself");
@@ -133,7 +132,7 @@ fn the_rarer_screen_options_are_kept() {
     screen.write("5");
     screen.key(Key::Escape);
     assert!(screen.app.settings.is_some() && dusk(&screen).from == 1320);
-    let left_out = screen.place("Not during") + vec2(67.0, 0.0);
+    let left_out = pos2(192.0 + 24.0 + 620.0 - 13.0 - 48.0 - 20.0, screen.place("Not during").y);
     screen.click(left_out);
     assert_eq!(dusk(&screen).except, ["play"]);
     screen.click(left_out);
@@ -284,19 +283,24 @@ fn choosing_the_scene_again_with_brightness_is_undone_too() {
     assert_eq!(bright(&screen), [80, 70]);
 }
 
-/// Work with four windows saved and Advanced options open.
+/// Work with four windows saved.
 fn with_windows() -> Screen {
     let mut screen = page("work");
-    screen.press("Advanced options");
     screen.press("Save how they are now");
     soon(&mut screen, "saved", |s| s.app.kept.scenes[1].puts);
     screen.settle();
+    screen.scroll_down();
     screen
 }
 
-/// The buttons of the row about apps, from the right: the bin, and then the apps.
+/// What's at the right of a row on the left.
 fn on_row(screen: &Screen, words: &str, from_right: f32) -> Pos2 {
-    pos2(SETTINGS.x - 24.0 - from_right, screen.place(words).y)
+    pos2(192.0 + 24.0 + 304.0 - from_right, screen.place(words).y)
+}
+
+/// The last of four apps that are put back.
+fn last_app(screen: &Screen) -> Pos2 {
+    pos2(192.0 + 24.0 + 41.0 + 3.5 * 38.0 - 3.0, screen.place("Apps put back").y + 36.0)
 }
 
 fn heard(screen: &Screen, cue: &str) -> usize {
@@ -307,7 +311,7 @@ fn heard(screen: &Screen, cue: &str) -> usize {
 fn an_app_can_be_left_out_and_taken_back() {
     let mut screen = with_windows();
     assert!(screen.has("Apps put back") && screen.has("Copy from"));
-    let last = on_row(&screen, "Apps put back", 13.0 + 34.0 + 19.0);
+    let last = last_app(&screen);
     screen.click(last);
     let work = kept(&screen, "work");
     let out = work.out.clone();
@@ -326,10 +330,9 @@ fn an_app_can_be_left_out_and_taken_back() {
     assert_eq!(stayed, out);
     screen.settings(Screen::scene("work"));
     screen.press("Screens");
-    screen.press("Advanced options");
     screen.settle();
-    // The page is further down than it was then.
-    screen.click(on_row(&screen, "Apps put back", 13.0 + 34.0 + 19.0));
+    screen.scroll_down();
+    screen.click(last_app(&screen));
     let work = kept(&screen, "work");
     assert_eq!((work.out.len(), work.places.len()), (0, 4));
 }
@@ -338,16 +341,16 @@ fn an_app_can_be_left_out_and_taken_back() {
 fn forgetting_the_windows_asks_first_and_can_be_undone() {
     let mut screen = with_windows();
     let was = kept(&screen, "work");
-    let bin = on_row(&screen, "Apps put back", 26.0);
-    screen.click(bin);
+    let bin = |screen: &Screen| on_row(screen, "Apps put back", 26.0);
+    screen.click(bin(&screen));
     assert!(screen.has("Forget 4 windows?") && kept(&screen, "work") == was);
     screen.press("Keep");
     screen.settle();
     assert!(screen.has("Apps put back") && kept(&screen, "work") == was);
-    screen.click(bin);
+    screen.click(bin(&screen));
     screen.key(Key::Escape);
     assert!(screen.app.settings.is_some() && screen.has("Apps put back"));
-    screen.click(bin);
+    screen.click(bin(&screen));
     screen.press("Forget");
     screen.settle();
     let work = kept(&screen, "work");
@@ -368,7 +371,6 @@ fn the_screens_of_another_scene_can_be_copied() {
     (work.bright, work.fade, work.dusk, work.screens) = (Some(40), 30, Some(scenes::dim::Dusk::default()), Screens::Main);
     screen.press("Play");
     screen.settle();
-    screen.press("Advanced options");
     screen.settle();
     let was = screen.app.kept.scenes[0].clone();
     screen.click(on_row(&screen, "Copy from", 13.0 + 48.0 + 20.0));
@@ -440,7 +442,6 @@ fn everything_new_comes_to_rest_and_can_be_still() {
 #[test]
 fn a_dimming_time_that_is_being_typed_counts_when_another_scene_is_opened() {
     let mut screen = page("night");
-    screen.press("Advanced options");
     screen.press("Dim by itself");
     screen.settle();
     screen.press("21:00");
