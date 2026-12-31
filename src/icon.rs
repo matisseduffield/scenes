@@ -11,8 +11,17 @@ use windows::{
 
 /// The icon the Start menu shows for it.
 pub fn of_app(id: &str) -> Option<RgbaImage> {
+    shown(&format!("shell:AppsFolder\\{id}"))
+}
+
+/// What's in a file with an icon.
+pub fn of_file(path: &str) -> Option<RgbaImage> {
+    shown(path)
+}
+
+fn shown(name: &str) -> Option<RgbaImage> {
     const SIZE: i32 = 72;
-    let name: Vec<u16> = format!("shell:AppsFolder\\{id}").encode_utf16().chain([0]).collect();
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     unsafe {
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).ok()?;
         let bitmap = item.GetImage(windows::Win32::Foundation::SIZE { cx: SIZE, cy: SIZE }, SIIGBF_ICONONLY).ok()?;

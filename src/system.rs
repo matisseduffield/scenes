@@ -101,6 +101,8 @@ pub trait System: Glow + Windows {
 
     /// Every app that could be opened.
     fn apps(&mut self) -> Vec<App>;
+    /// The games Steam has here. A scene can come and go with one.
+    fn games(&mut self) -> Vec<App>;
     fn picture(&mut self, app: &App) -> Option<image::RgbaImage>;
 
     fn clock(&mut self) -> Clock;

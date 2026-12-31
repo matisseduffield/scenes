@@ -233,6 +233,9 @@ pub struct Scene {
     /// It comes by itself when this starts.
     #[serde(default)]
     pub starts: Option<App>,
+    /// And goes again once that's closed.
+    #[serde(default)]
+    pub leaves: bool,
 }
 
 impl Scene {
@@ -260,6 +263,7 @@ impl Scene {
             out: Vec::new(),
             at: None,
             starts: None,
+            leaves: false,
         }
     }
 
@@ -332,6 +336,7 @@ impl Scene {
         self.places.truncate(100);
         self.out.truncate(100);
         self.keys = self.keys.filter(|k| k.fine());
+        self.leaves &= self.starts.is_some();
         self.at = self.at.filter(|at| at.minute < 1440 && at.days & 0x7F != 0);
         if let Some(at) = &mut self.at {
             at.until = at.until.filter(|until| *until < 1440 && *until != at.minute);
@@ -522,7 +527,7 @@ impl Kept {
         let start: String = copy.name.chars().take(LONGEST - 3).collect();
         copy.name = (2..).map(|n| format!("{} {n}", start.trim_end())).find(|name| self.scenes.iter().all(|s| s.name != *name)).expect("as above");
         copy.id = self.free_id();
-        (copy.keys, copy.at, copy.starts, copy.dusk) = (None, None, None, None);
+        (copy.keys, copy.at, copy.starts, copy.leaves, copy.dusk) = (None, None, None, false, None);
         let id = copy.id.clone();
         self.scenes.insert(at + 1, copy);
         Some(id)
@@ -609,7 +614,7 @@ pub struct Now {
     pub active: Option<String>,
     #[serde(default)]
     pub back: Option<Back>,
-    /// If it came at its time. Whatever someone does by hand ends that.
+    /// If it came by itself. Whatever someone does by hand ends that.
     #[serde(default)]
     pub timed: Option<Timed>,
 }

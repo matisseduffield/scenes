@@ -2,7 +2,7 @@
 
 use crate::{
     ending::Timed,
-    scene::{At, Clock, Scene},
+    scene::{App, At, Clock, Scene},
     system::System,
 };
 use std::{
@@ -19,6 +19,8 @@ pub struct Watcher {
     times: HashMap<String, At>,
     /// Whether each app was open when it was last looked at.
     open: HashMap<(String, String), bool>,
+    /// Since when those are closed that a scene goes with.
+    closed: Vec<(App, Instant)>,
 }
 
 /// How many minutes the clock may go back without starting over: an hour in autumn, and a little to be right again.
@@ -30,6 +32,8 @@ pub struct Watched {
     pub scenes: Vec<Scene>,
     /// The one that's on, if it will be over.
     pub end: Option<Timed>,
+    /// How long an app has to be closed until its scene goes. Some start themselves anew, after an update for instance.
+    pub patience: Duration,
     /// Nothing counts just now, and it goes on after that as if this had never been said.
     pub held: bool,
 }
@@ -40,12 +44,14 @@ pub enum Word {
     Came(String, Option<i64>),
     /// The one that's on is over, at this minute.
     Over(i64),
+    /// These have been closed, and a scene goes with them. At this minute.
+    Closed(Vec<App>, i64),
 }
 
 impl Watched {
     /// How long to rest between two looks. None if there's nothing to look for.
     pub fn rest(&self) -> Option<Duration> {
-        if self.scenes.iter().any(|s| s.starts.is_some()) {
+        if self.scenes.iter().any(|s| s.starts.is_some()) || self.end.as_ref().is_some_and(|end| !end.all_wait_for().is_empty()) {
             Some(Duration::from_secs(5))
         } else {
             (self.end.is_some() || self.scenes.iter().any(Scene::watches)).then_some(Duration::from_secs(30))
@@ -86,6 +92,14 @@ impl Watcher {
             open.insert(key, on);
         }
         self.open = open;
+        let mut closed = Vec::new();
+        for app in watched.end.iter().flat_map(Timed::all_wait_for).filter(|app| !system.running(app)) {
+            let since = self.closed.iter().find(|(one, _)| one == app).map_or_else(Instant::now, |(_, since)| *since);
+            closed.push((app.clone(), since));
+        }
+        self.closed = closed;
+        let gone: Vec<App> = self.closed.iter().filter(|(_, since)| since.elapsed() >= watched.patience).map(|(app, _)| app.clone()).collect();
+        let due = due.or_else(|| (!gone.is_empty()).then(|| Word::Closed(gone, now.whole())));
         due.or_else(|| watched.end.as_ref().filter(|end| end.over(now.whole())).map(|_| Word::Over(now.whole())))
     }
 }

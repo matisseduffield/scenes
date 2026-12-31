@@ -295,12 +295,15 @@ impl App {
             forget_typing(&ctx, name_box());
             return true;
         }
+        // What belongs to the app it starts with is below all the rest.
+        let starts = settings.picking == Some(Pick::Starts);
         if settings.picking.take().is_some() || settings.choosing.take().is_some() || std::mem::take(&mut settings.dressing) {
             settings.turn(&ctx);
             // The lists have no picture, so the last one is that of a scene from before.
             settings.before = own;
             // Back to where it was, and not to the top.
             settings.scroll = settings.left_at;
+            settings.down = starts;
             motion::jump(&ctx, rolled(), settings.left_at);
             return true;
         }
@@ -479,12 +482,13 @@ impl App {
         let Some(settings) = &mut self.settings else { return };
         let open = motion::turn(&ctx, paged(Id::unique("advanced")), settings.advanced, motion::SMOOTH);
         let clock = motion::turn(&ctx, Id::unique(("clock there", &scene.id)), scene.at.is_some(), motion::SMOOTH);
-        let rows = 4.0 + clock;
+        let leave = motion::turn(&ctx, Id::unique(("leave there", &scene.id)), scene.starts.is_some(), motion::SMOOTH);
+        let rows = 4.0 + clock + leave;
         let more = LINE * (1.0 + rows * open);
         let all = 14.0 + cards + GAP + more + 14.0;
         if settings.down {
             settings.scroll = f32::MAX;
-            settings.down = open < 1.0 || scene.at.is_some() && clock < 1.0;
+            settings.down = open < 1.0 || scene.at.is_some() && clock < 1.0 || scene.starts.is_some() && leave < 1.0;
         }
         let down = roll(ui, rolled(), &mut settings.scroll, body, all, 48.0);
         let advanced = settings.advanced;
@@ -508,7 +512,7 @@ impl App {
         if open > 0.0 {
             let inner = &mut part(ui, card_rect);
             inner.multiply_opacity(open);
-            self.scene_rows(inner, &row, scene, clock);
+            self.scene_rows(inner, &row, scene, clock, leave);
         }
         scroll_bar(ui.painter(), body, all, down);
     }
@@ -843,11 +847,16 @@ impl App {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn pick_to_open(&mut self) {
+        self.pick_for(Pick::Opens);
+    }
+
     /// Opens the page with every app on it.
     fn pick_for(&mut self, what: Pick) {
         self.keep_name();
         if self.apps.is_none() {
-            self.ask(|pc, tell| tell(Found::Apps(pc.apps())));
+            self.ask(|pc, tell| tell(Found::Apps(pc.apps(), pc.games())));
         }
         let ctx = self.ctx.clone();
         if let Some(settings) = &mut self.settings {
@@ -860,7 +869,7 @@ impl App {
 
     // ------------------------------------------------------------ a scene's rarer options
 
-    fn scene_rows(&mut self, ui: &mut egui::Ui, row: &dyn Fn(f32) -> Rect, scene: &Scene, clock: f32) {
+    fn scene_rows(&mut self, ui: &mut egui::Ui, row: &dyn Fn(f32) -> Rect, scene: &Scene, clock: f32, leave: f32) {
         self.keys_row(ui, row(1.0), scene);
         let (says, ink) = match &scene.mic {
             None => ("Leave alone".into(), QUIET),
@@ -896,8 +905,24 @@ impl App {
             at += clock;
         }
         let says = scene.starts.as_ref().map_or_else(|| "Off".into(), |app| app.name.clone());
-        if line(ui, row(at), Icon::Power, LEAF, "When an app starts", End::Says(says, QUIET), true).clicked() {
+        let rect = row(at);
+        if line(ui, rect, Icon::Power, LEAF, "When an app starts", End::Says(says.clone(), QUIET), true).clicked() {
             self.pick_for(Pick::Starts);
+        }
+        if let Some(app) = &scene.starts {
+            let ctx = ui.ctx().clone();
+            let there = motion::fresh(&ctx, Id::unique("starts logo"), (&scene.id, &app.name), motion::SMOOTH);
+            let long = layout(ui.painter(), &says, medium(13.5), rect.width() * 0.55, QUIET).size().x;
+            self.logo(&faded(ui.painter(), there), rect.right_center() - vec2(33.0 + long + 8.0 + 10.0, 0.0), 20.0, app, 1.0);
+        }
+        // It belongs to the line above, so there's nothing between them.
+        if leave > 0.0 {
+            let rect = row(at + 1.0);
+            let inner = &mut part(ui, rect.with_max_y(rect.top() + LINE * leave));
+            inner.multiply_opacity(leave);
+            if line_with(inner, rect, Id::unique("leaves"), &|_, _| {}, "Go back when it closes", End::Switch(scene.leaves), false).clicked() && scene.starts.is_some() {
+                self.change(&scene.id, |s| s.leaves ^= true);
+            }
         }
     }
 
@@ -1134,6 +1159,7 @@ impl App {
         let Some(apps) = &self.apps else {
             return spinner(ui, body.center(), 26.0, TEXT);
         };
+        let apps = if what == Pick::Starts { scenes::steam::together(apps, &self.games) } else { apps.clone() };
         let found: Vec<scene::App> = apps.iter().filter(|app| app.name.to_lowercase().contains(&search)).cloned().collect();
         if found.is_empty() {
             draw(ui.painter(), body.center() - vec2(0.0, 40.0), Icon::Search, 34.0, 1.2, QUIET);
@@ -1177,6 +1203,8 @@ impl App {
                 }
                 self.change(&scene.id, |s| {
                     if what == Pick::Starts {
+                        // Whoever turned going back off for the last one doesn't want it for this one either.
+                        s.leaves = !on && (s.leaves || s.starts.is_none());
                         s.starts = (!on).then_some(app);
                         return;
                     }

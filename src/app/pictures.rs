@@ -189,6 +189,18 @@ fn pictures() {
             screen.app.still.clear();
             screen.settle();
             save("a8 until", &screen);
+            for (at, name) in ["Star Drift", "Minecraft"].into_iter().enumerate() {
+                screen.app.switch_to("work");
+                screen.settle();
+                let play = &mut screen.app.kept.scenes[0];
+                (play.starts, play.leaves) = (Some(scenes::steam::app(3, name)), true);
+                screen.pc.change(|w| w.open.push(name.into()));
+                screen.app.came("play", None);
+                screen.settle();
+                screen.app.still.clear();
+                screen.settle();
+                save(&format!("a9 until it closes {at}"), &screen);
+            }
         });
         s.spawn(|| {
             let mut screen = Screen::new(scale);
@@ -251,7 +263,16 @@ fn pictures() {
             screen.settle();
             screen.press("Netflix");
             save("e5 comes with", &screen);
+            screen.press("Star Drift");
+            save("e5b comes with a game", &screen);
             screen.key(Key::Escape);
+            screen.settle();
+            save("e5c goes with it", &screen);
+            screen.press("Go back when it closes");
+            screen.wait(0.05);
+            save("e5d on its way", &screen);
+            screen.wait(0.6);
+            save("e5e stays", &screen);
             screen.scroll_up();
             screen.click(pos2(860.0 - 64.0, 28.0));
             save("e6 remove", &screen);

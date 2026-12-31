@@ -79,6 +79,10 @@ fn change(screen: &Screen, dice: &mut Dice) -> String {
             let app = w.installed[which % w.installed.len()].clone();
             if w.open.contains(&app) { w.open.retain(|open| *open != app) } else { w.open.push(app) }
         }
+        3 if which % 2 == 0 => {
+            let game = w.games[which % w.games.len()].clone();
+            if w.open.contains(&game) { w.open.retain(|open| *open != game) } else { w.open.push(game) }
+        }
         3 => w.stubborn = if w.stubborn.is_empty() { vec!["Discord".into(), "Steam".into()] } else { Vec::new() },
         4 => w.refuse_sound ^= true,
         5 => w.away = if w.away.is_empty() { vec!["two".into()] } else { Vec::new() },
@@ -257,6 +261,7 @@ fn files_with_nonsense_in_them_never_stop_it() {
     let mut kept = Kept::default();
     kept.scenes[2].at = Some(At { minute: 22 * 60, days: 127, until: Some(7 * 60) });
     (kept.scenes[2].bright, kept.scenes[2].dusk, kept.scenes[2].levels) = (Some(30), Some(Dusk::default()), vec![("two".into(), 20)]);
+    (kept.scenes[0].starts, kept.scenes[0].leaves) = (Some(scenes::steam::app(3, "Star Drift")), true);
     kept.scenes[0].keys = Some(Keys { with: 3, key: b'P' });
     let mut pc = Pretend::for_show();
     let windows = pc.world().windows;
@@ -265,7 +270,7 @@ fn files_with_nonsense_in_them_never_stop_it() {
     kept.scenes[0].puts = true;
     let before = Before { sound: Some(pc.world().sound), volumes: pc.world().volumes, bright: pc.world().bright, windows: kept.scenes[0].places.clone(), ..Before::default() };
     let back = Back { scene: Some("play".into()), before: before.clone() };
-    let timed = Timed { since: 100, until: Some(400), back: back.clone(), left: before, under: None };
+    let timed = Timed { since: 100, until: Some(400), back: back.clone(), left: before, with: Some(scene::App::new("Star Drift", "")), leaves: true, under: None };
     let now = Now { active: Some("night".into()), back: Some(back), timed: Some(timed) };
     let written = std::env::temp_dir().join(format!("scenes-nonsense-{}", std::process::id()));
     kept.save(&written).unwrap();

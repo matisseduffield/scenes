@@ -39,6 +39,8 @@ use std::{
 
 #[cfg(test)]
 mod ending_tests;
+#[cfg(test)]
+mod leaving_tests;
 mod parts;
 #[cfg(test)]
 mod picture_tests;
@@ -58,6 +60,8 @@ mod monkey_tests;
 use parts::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How long an app has to be closed until a scene that came with it goes.
+const CLOSED: Duration = Duration::from_secs(8);
 /// How often a file that couldn't be read is tried again.
 const FREE: Duration = Duration::from_secs(3);
 pub const SETTINGS: Vec2 = vec2(860.0, 580.0);
@@ -96,6 +100,15 @@ enum Closing {
     No,
     /// Leaves them open and asks once the rest is done, as nobody may be looking.
     AskAfter,
+}
+
+/// Why a scene comes by itself.
+#[derive(Clone)]
+enum By {
+    /// This was its time.
+    Time(i64),
+    /// This has started.
+    App(scene::App),
 }
 
 enum Job {
@@ -152,13 +165,16 @@ enum Found {
     Came(String, Option<i64>),
     /// The scene that's on is over by now.
     Over(i64),
+    /// These were closed, and a scene goes with them.
+    Closed(Vec<scene::App>, i64),
     /// Files that couldn't be read at the start may be free by now.
     Free,
     Saved(Result<(), String>),
     Loaded(Result<(Vec<Scene>, Vec<Own>), String>),
     /// For this scene. None if nobody picked one.
     Picture(String, Option<Result<Own, String>>),
-    Apps(Vec<scene::App>),
+    /// And the games Steam has.
+    Apps(Vec<scene::App>, Vec<scene::App>),
     /// The scenes for someone new, now that it's known what's on this PC, and the same ones when they're asked for again.
     Gentle(Vec<Scene>),
     Original(Vec<Scene>),
@@ -301,8 +317,8 @@ pub struct App {
     slowly: bool,
     /// A scene that wanted to come by itself during a switch, until that's done.
     waiting: Option<(String, Option<i64>)>,
-    /// When the time was of the scene that comes now.
-    when: Option<i64>,
+    /// Why the scene comes that comes now, if it does so by itself.
+    by: Option<By>,
     /// The scene that has begun to dim, until someone has seen it.
     dims: Option<String>,
     /// The scenes behind the keys that are listened for, and those whose keys another program has.
@@ -311,6 +327,7 @@ pub struct App {
     /// Looks out for scenes that come by themselves. Only there once one does.
     watcher: Option<mpsc::Sender<Watched>>,
     apps: Option<Vec<scene::App>>,
+    games: Vec<scene::App>,
     finder: (mpsc::Sender<Found>, mpsc::Receiver<Found>),
     icons: HashMap<String, Option<image::RgbaImage>>,
     asked: HashSet<String>,
@@ -529,12 +546,13 @@ impl App {
             turn: Arc::default(),
             slowly: false,
             waiting: None,
-            when: None,
+            by: None,
             dims: None,
             keyed: Vec::new(),
             taken: HashSet::new(),
             watcher: None,
             apps: None,
+            games: Vec::new(),
             finder: mpsc::channel(),
             icons: HashMap::new(),
             asked: HashSet::new(),
@@ -647,7 +665,7 @@ impl App {
         while let Ok(found) = self.finder.1.try_recv() {
             match found {
                 Found::Outputs(outputs) => self.outputs = outputs,
-                Found::Apps(apps) => self.apps = Some(apps),
+                Found::Apps(apps, games) => (self.apps, self.games) = (Some(apps), games),
                 Found::Gentle(scenes) => self.fill(&scenes),
                 Found::Original(scenes) => self.replace(scenes, ORIGINAL),
                 Found::Icon(name, icon) => drop(self.icons.insert(name, icon)),
@@ -676,6 +694,7 @@ impl App {
                 }
                 Found::Came(id, when) => self.came(&id, when),
                 Found::Over(now) => self.ended(now),
+                Found::Closed(apps, now) => self.closed(&apps, now),
                 Found::Free => {
                     self.read_late();
                 }
@@ -811,7 +830,7 @@ impl App {
             self.keep_now();
         }
         let scenes: Vec<Scene> = self.kept.scenes.iter().filter(|s| s.watches()).cloned().collect();
-        let watched = Watched { scenes, end: self.now.timed.as_ref().filter(|t| t.until.is_some()).cloned(), held: false };
+        let watched = Watched { scenes, end: self.now.timed.as_ref().filter(|t| t.ends()).cloned(), patience: if self.real() { CLOSED } else { Duration::ZERO }, held: false };
         if self.watcher.is_none() {
             if watched.scenes.is_empty() {
                 return;
@@ -835,6 +854,7 @@ impl App {
                     match watcher.look(pc, &watched) {
                         Some(Word::Came(id, when)) => tell(Found::Came(id, when)),
                         Some(Word::Over(now)) => tell(Found::Over(now)),
+                        Some(Word::Closed(apps, now)) => tell(Found::Closed(apps, now)),
                         None => {}
                     }
                 }
@@ -865,11 +885,20 @@ impl App {
         let Some(scene) = self.kept.scene(id) else { return };
         // It may have been told off while the word was on its way. And an app that a scene has just opened isn't a reason to leave it.
         let ours = |app: &scene::App| self.ours.as_ref().is_some_and(|(apps, when)| when.elapsed() < Duration::from_secs(60) && apps.iter().any(|one| one.same(app)));
-        let wanted = if when.is_some() { scene.at.is_some() } else { scene.starts.as_ref().is_some_and(|app| !ours(app)) };
-        if wanted && self.now.active.as_deref() != Some(id) {
-            (self.slowly, self.when) = (true, when);
+        let by = match when {
+            Some(when) => scene.at.map(|_| By::Time(when)),
+            None => scene.starts.clone().filter(|app| !ours(app)).map(By::App),
+        };
+        let Some(by) = by else { return };
+        if self.now.active.as_deref() != Some(id) {
+            (self.slowly, self.by) = (true, Some(by));
             self.quietly_to(id, Closing::AskAfter);
-            (self.slowly, self.when) = (false, None);
+            (self.slowly, self.by) = (false, None);
+        } else if let (By::Time(since), Some(at), Some(timed)) = (by, scene.at, self.now.timed.as_mut().filter(|timed| timed.with.is_some())) {
+            // It's on because of its app, and would have come now anyway.
+            timed.at_its_time(at, since);
+            self.keep_now();
+            self.watch();
         }
     }
 
@@ -887,7 +916,37 @@ impl App {
             return self.watch();
         }
         let mut timed = timed.clone();
-        timed.fold(&self.kept, |under| under.over(now));
+        timed.fold(&self.kept, &|under| under.over(now));
+        self.start(Job::Over(Box::new(timed), scene.name));
+        self.quietly = true;
+    }
+
+    /// The app that the scene came with is closed. If another scene came over that one since, it's only left out of the way back.
+    fn closed(&mut self, apps: &[scene::App], now: i64) {
+        if self.run.is_some() || self.lent {
+            return;
+        }
+        let Some(scene) = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).cloned() else { return };
+        let Some(timed) = self.now.timed.as_mut() else { return };
+        let gone = |timed: &Timed| timed.waits_for().is_some_and(|app| apps.contains(app));
+        if !gone(timed) {
+            let was = timed.clone();
+            timed.fold(&self.kept, &gone);
+            // Said about how things were a moment ago, there's nothing to do.
+            if *timed != was {
+                self.keep_now();
+                self.watch();
+            }
+            return;
+        }
+        // It's its time as well, so it would be on without the app.
+        if let Some((at, since)) = scene.at.and_then(|at| Some((at, at.within(now)?))) {
+            timed.at_its_time(at, since);
+            self.keep_now();
+            return self.watch();
+        }
+        let mut timed = timed.clone();
+        timed.fold(&self.kept, &|under| under.over(now) || gone(under));
         self.start(Job::Over(Box::new(timed), scene.name));
         self.quietly = true;
     }
@@ -988,7 +1047,7 @@ impl App {
             back.scene = None;
         }
         if let Some(timed) = &mut self.now.timed {
-            timed.fold(&self.kept, |_| false);
+            timed.fold(&self.kept, &|_| false);
             timed.back.scene.take_if(|id| self.kept.scene(id).is_none());
         }
         self.keep_now();
@@ -1090,7 +1149,7 @@ impl App {
         forget_words(&self.ctx, step_words());
         let (send, news) = mpsc::channel();
         let (ctx, source, kept, now, folder) = (self.ctx.clone(), self.source.clone(), self.kept.clone(), self.now.clone(), self.folder.clone());
-        let (night, slowly, when, finder) = (self.night.clone(), self.slowly, self.when, self.finder.0.clone());
+        let (night, slowly, by, finder) = (self.night.clone(), self.slowly, self.by.clone(), self.finder.0.clone());
         let turn = self.turn.clone();
         let mine = turn.fetch_add(1, Ordering::Relaxed) + 1;
         std::thread::spawn(move || {
@@ -1120,10 +1179,14 @@ impl App {
                     };
                     let out = hold(&night).to_scene(&mut *pc, &scene, &kept, slowly, closing == Closing::Yes, &mut keep, &mut say);
                     late = out.as_ref().ok().map(|out| (scene.clone(), out.late.clone()));
-                    if let (Some(when), Ok(_)) = (when, &out) {
+                    if let (Some(by), Ok(_)) = (by, &out) {
+                        let (when, with) = match by {
+                            By::Time(when) => (when, None),
+                            By::App(app) => (pc.clock().whole(), Some(app)),
+                        };
                         let before = next.back.as_ref().map(|back| back.before.clone()).unwrap_or_default();
                         let left = hold(&night).left(&mut *pc, &scene, &before);
-                        next = next.time(&now, &scene, &kept, when, left);
+                        next = next.time(&now, &scene, &kept, when, with, left);
                     }
                     out.map(|out| (Outcome { still: if closing == Closing::AskAfter { open } else { out.still }, ..out }, Some(next)))
                 }

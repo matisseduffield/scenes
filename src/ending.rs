@@ -1,8 +1,8 @@
-//! When a scene that came at its time is over. What it changed goes back to how it was, but for what someone changed themselves since.
+//! When a scene that came by itself is over: at its time, or once the app it came with is closed. What it changed goes back to how it was, but for what someone changed themselves since.
 
 use crate::{
     places::{self, Place},
-    scene::{At, Back, Kept, Now, Scene},
+    scene::{App, At, Back, Kept, Now, Scene},
     switch::Before,
     system::{Layout, System},
 };
@@ -12,7 +12,7 @@ const DAY: i64 = 24 * 60;
 /// Further apart than this, a volume or a brightness was changed by someone, and not only rounded.
 const ROUND: u8 = 5;
 
-/// A scene that came at its time and is still on, or will be again.
+/// A scene that came by itself and is still on, or will be again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Timed {
     /// The minute on the clock that its end is counted from.
@@ -23,6 +23,12 @@ pub struct Timed {
     pub back: Back,
     /// How the scene left things.
     pub left: Before,
+    /// The app it came with, if it wasn't its time.
+    #[serde(default)]
+    pub with: Option<App>,
+    /// It's over once that app is closed.
+    #[serde(default)]
+    pub leaves: bool,
     /// The one it came over, if that isn't over yet. That's the scene in `back`.
     #[serde(default)]
     pub under: Option<Box<Timed>>,
@@ -53,10 +59,31 @@ impl Timed {
         self.end().is_some_and(|end| now >= end || now < self.since - DAY)
     }
 
+    /// The app that has to be closed for its end.
+    pub fn waits_for(&self) -> Option<&App> {
+        self.with.as_ref().filter(|_| self.leaves)
+    }
+
+    /// Whether it will ever be over.
+    pub fn ends(&self) -> bool {
+        self.until.is_some() || self.waits_for().is_some()
+    }
+
+    /// The same for all of them, also those underneath.
+    pub fn all_wait_for(&self) -> Vec<&App> {
+        std::iter::successors(Some(self), |timed| timed.under.as_deref()).filter_map(Timed::waits_for).collect()
+    }
+
+    /// Its time has come while its app was open. From now on that counts, and not the app.
+    pub fn at_its_time(&mut self, at: At, since: i64) {
+        (self.with, self.leaves, self.until, self.since) = (None, false, at.until, since);
+    }
+
     /// Leaves out those underneath that are done, or whose scene is gone. The way back then leads to what was there before them.
-    pub fn fold(&mut self, kept: &Kept, done: impl Fn(&Timed) -> bool) {
-        while let Some(under) = self.under.take() {
+    pub fn fold(&mut self, kept: &Kept, done: &dyn Fn(&Timed) -> bool) {
+        while let Some(mut under) = self.under.take() {
             if !done(&under) && self.back.scene.as_ref().is_some_and(|id| kept.scene(id).is_some()) {
+                under.fold(kept, done);
                 self.under = Some(under);
                 return;
             }
@@ -68,11 +95,14 @@ impl Timed {
         }
     }
 
-    /// A time that was changed while its scene is on counts from now.
+    /// A time that was changed while its scene is on counts from now. So does whether it goes with its app.
     fn follow(&mut self, scene: Option<&Scene>, kept: &Kept, now: &mut dyn FnMut() -> i64) -> bool {
-        let until = scene.and_then(|s| s.at).and_then(|at| at.until);
-        let mut news = until != self.until;
-        if news {
+        let leaves = self.with.as_ref().is_some_and(|with| scene.is_some_and(|s| s.leaves && s.starts.as_ref().is_some_and(|app| app.same(with))));
+        let mut news = leaves != self.leaves;
+        self.leaves = leaves;
+        let until = scene.and_then(|s| s.at).and_then(|at| at.until).filter(|_| self.with.is_none());
+        if until != self.until {
+            news = true;
             (self.until, self.since) = (until, now());
         }
         if let Some(under) = &mut self.under {
@@ -83,13 +113,14 @@ impl Timed {
 }
 
 impl Now {
-    /// `when` this scene's time came. `next` is what's on now, and `was` what was on before.
-    pub fn time(mut self, was: &Now, scene: &Scene, kept: &Kept, when: i64, left: Before) -> Now {
+    /// `when` this scene's time came, or its app started if it came `with` that. `next` is what's on now, and `was` what was on before.
+    pub fn time(mut self, was: &Now, scene: &Scene, kept: &Kept, when: i64, with: Option<App>, left: Before) -> Now {
         let Some(back) = self.back.clone() else { return self };
         // One without an end stays on, so nothing waits underneath.
-        let under = was.timed.clone().filter(|t| t.until.is_some() && was.active == back.scene);
-        let mut timed = Timed { since: when, until: scene.at.and_then(|at| at.until), back, left, under: under.map(Box::new) };
-        timed.fold(kept, |under| under.over(when));
+        let under = was.timed.clone().filter(|t| t.ends() && was.active == back.scene);
+        let until = scene.at.and_then(|at| at.until).filter(|_| with.is_none());
+        let mut timed = Timed { since: when, until, back, left, leaves: scene.leaves && with.is_some(), with, under: under.map(Box::new) };
+        timed.fold(kept, &|under| under.over(when));
         self.timed = Some(timed);
         self
     }
@@ -104,6 +135,11 @@ impl Now {
     /// The scene that's on and will be over, and when.
     pub fn ends(&self) -> Option<(&str, i64)> {
         Some((self.active.as_deref()?, self.timed.as_ref()?.end()?))
+    }
+
+    /// The scene that's on and goes with an app, and that app.
+    pub fn goes_with(&self) -> Option<(&str, &App)> {
+        Some((self.active.as_deref()?, self.timed.as_ref()?.waits_for()?))
     }
 
     /// Takes over what was chosen for the end of the scene that's on. True if that's news.

@@ -127,6 +127,9 @@ impl System for Rehearsal {
         self.closed.push(app.clone());
         self.would(format!("ask {} to close, its window's file is {:?}", app.name, self.pc_file(app)))
     }
+    fn games(&mut self) -> Vec<App> {
+        self.pc.games()
+    }
     fn apps(&mut self) -> Vec<App> {
         self.pc.apps()
     }

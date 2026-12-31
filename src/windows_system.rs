@@ -5,6 +5,7 @@ use crate::{
     cues::Cue,
     icon,
     scene::{App, Clock, own_file},
+    steam,
     windows_desk::{class, cloaked, each_monitor, is_called, owner},
     system::{Ask, Done, Kind, Layout, Output, Sound, System, Trouble},
 };
@@ -25,7 +26,12 @@ use windows_sys::Win32::{
     Devices::Display::*,
     Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM},
     Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
-    System::{Diagnostics::ToolHelp::*, SystemInformation::GetLocalTime, Threading::*},
+    System::{
+        Diagnostics::ToolHelp::*,
+        Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW},
+        SystemInformation::GetLocalTime,
+        Threading::*,
+    },
     UI::{
         Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
         WindowsAndMessaging::{EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_SHOWNORMAL, WM_CLOSE, WS_EX_TOOLWINDOW},
@@ -103,6 +109,20 @@ pub fn from_store(id: &str, path: &str) -> bool {
     let Some((_, rest)) = path.split_once("\\windowsapps\\") else { return false };
     let folder = rest.split('\\').next().unwrap_or_default();
     folder.starts_with(&format!("{}_", name.to_lowercase())) && folder.ends_with(&format!("_{}", maker.to_lowercase()))
+}
+
+fn written(root: HKEY, key: &str, name: &str) -> Option<String> {
+    let (mut text, mut long) = ([0u16; 1024], 2048);
+    let read = unsafe { RegGetValueW(root, wide(key).as_ptr(), wide(name).as_ptr(), RRF_RT_REG_SZ, ptr::null_mut(), text.as_mut_ptr().cast(), &mut long) };
+    (read == 0).then(|| String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(text.len())]))
+}
+
+/// Steam writes down whether each of its games is running. If Steam itself ended in the middle of one, that's never taken back.
+fn game_runs(number: u32) -> bool {
+    let (mut on, mut long) = (0u32, 4);
+    let key = wide(&format!("Software\\Valve\\Steam\\Apps\\{number}"));
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), wide("Running").as_ptr(), RRF_RT_REG_DWORD, ptr::null_mut(), (&raw mut on).cast(), &mut long) };
+    read == 0 && on != 0 && processes().iter().any(|p| p.exe == "steam.exe")
 }
 
 /// One line of the Start menu's list.
@@ -333,6 +353,9 @@ impl Pc {
 
     /// Its processes: those with its file's name, or for an app from the store those from its folder.
     fn processes_of(&mut self, app: &App) -> Vec<u32> {
+        if steam::number(app).is_some() {
+            return Vec::new();
+        }
         let found = meant(self.list(), app).map(|l| l.app.clone()).unwrap_or_else(|| app.clone());
         let all = processes();
         match &found.id {
@@ -566,7 +589,10 @@ impl System for Pc {
     }
 
     fn running(&mut self, app: &App) -> bool {
-        !self.processes_of(app).is_empty()
+        match steam::number(app) {
+            Some(number) => game_runs(number),
+            None => !self.processes_of(app).is_empty(),
+        }
     }
 
     fn shows(&mut self, app: &App) -> bool {
@@ -612,7 +638,15 @@ impl System for Pc {
         self.list().iter().map(|l| l.app.clone()).collect()
     }
 
+    fn games(&mut self) -> Vec<App> {
+        written(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath").map(|at| steam::games(&PathBuf::from(at.replace('/', "\\")))).unwrap_or_default()
+    }
+
     fn picture(&mut self, app: &App) -> Option<image::RgbaImage> {
+        if let Some(number) = steam::number(app) {
+            let file = written(HKEY_LOCAL_MACHINE, &format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App {number}"), "DisplayIcon").filter(|file| file.to_lowercase().ends_with(".ico"))?;
+            return icon::of_file(&file);
+        }
         let id = meant(self.list(), app)?.app.id.clone()?;
         icon::of_app(&id)
     }

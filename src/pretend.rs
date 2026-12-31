@@ -44,6 +44,8 @@ pub struct World {
     pub tray: Vec<String>,
     pub hides: Vec<String>,
     pub installed: Vec<String>,
+    /// What Steam has.
+    pub games: Vec<String>,
     /// The files of apps that only say so once they're running.
     pub files: Vec<(String, String)>,
     /// These don't close when they're asked to.
@@ -117,6 +119,7 @@ impl Default for World {
             hides: Vec::new(),
             files: Vec::new(),
             installed: names.map(str::to_owned).to_vec(),
+            games: ["Moss and Stone", "Paper Rally", "Star Drift"].map(str::to_owned).to_vec(),
             stubborn: Vec::new(),
             closing: Vec::new(),
             refuse_sound: false,
@@ -453,6 +456,10 @@ impl System for Pretend {
 
     fn apps(&mut self) -> Vec<App> {
         self.world().installed.iter().map(|name| App { name: name.clone(), exe: Self::exe(name), id: Some(format!("pretend-{name}")) }).collect()
+    }
+
+    fn games(&mut self) -> Vec<App> {
+        (1..).zip(&self.world().games).map(|(number, name)| crate::steam::app(number, name)).collect()
     }
 
     fn picture(&mut self, _: &App) -> Option<image::RgbaImage> {

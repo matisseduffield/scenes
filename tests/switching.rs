@@ -440,6 +440,34 @@ fn a_scene_comes_when_its_app_starts_but_not_if_it_was_open() {
 }
 
 #[test]
+fn an_app_that_starts_itself_anew_has_not_been_closed() {
+    let pc = Pretend::default();
+    let app = App::new("Netflix", "netflix.exe");
+    let scene = Scene { starts: Some(app.clone()), leaves: true, ..Scene::new("film", "Film", Look::Dawn) };
+    let kept = Kept { scenes: vec![scene.clone()], ..Kept::default() };
+    let before = switch::Before::default();
+    let now = switch::after(&Now::default(), "film", &before).time(&Now::default(), &scene, &kept, 0, Some(app.clone()), before.clone());
+    let watched = Watched { end: now.timed, patience: Duration::from_millis(150), ..Default::default() };
+    assert!(watched.rest().unwrap() < Duration::from_secs(10), "also if no scene would come");
+    let mut watcher = Watcher::default();
+    let open = |on: bool| pc.change(|w| if on { w.open.push("Netflix".into()) } else { w.open.clear() });
+    open(true);
+    let mut look = |on: Option<bool>, wait: u64| {
+        std::thread::sleep(Duration::from_millis(wait));
+        if let Some(on) = on {
+            open(on);
+        }
+        watcher.look(&mut pc.clone(), &watched)
+    };
+    assert_eq!(look(None, 0), None);
+    assert_eq!(look(Some(false), 0), None, "it may be back in a moment");
+    assert_eq!(look(Some(true), 200), None);
+    assert_eq!(look(Some(false), 0), None, "and that starts over");
+    assert!(matches!(look(None, 200), Some(Word::Closed(apps, _)) if apps == [app.clone()]));
+    assert!(look(None, 0).is_some(), "said until someone has heard it");
+}
+
+#[test]
 fn a_copy_does_not_come_by_itself() {
     let mut kept = Kept::default();
     (kept.scenes[0].keys, kept.scenes[0].at) = (Some(Keys { with: 3, key: b'P' }), Some(At { minute: 5, days: 1, until: None }));

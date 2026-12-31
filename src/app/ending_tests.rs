@@ -7,17 +7,17 @@ use scenes::scene::{At, Clock};
 const DAILY: u8 = 0x7F;
 
 /// Monday the fifth is day nought.
-fn time(screen: &Screen, day: i64, hour: u16, minute: u16) {
+pub fn time(screen: &Screen, day: i64, hour: u16, minute: u16) {
     let first = Clock::new(2026, 1, 5, 0).day;
     screen.pc.change(|w| w.clock = Clock { day: first + day, minute: hour * 60 + minute });
 }
 
-fn at(from: u16, until: impl Into<Option<u16>>) -> Option<At> {
+pub fn at(from: u16, until: impl Into<Option<u16>>) -> Option<At> {
     Some(At { minute: from * 60, days: DAILY, until: until.into().map(|hour| hour * 60) })
 }
 
 /// The watcher looks once more, now.
-fn look(screen: &mut Screen) {
+pub fn look(screen: &mut Screen) {
     for _ in 0..3 {
         screen.app.watch();
         std::thread::sleep(Duration::from_millis(40));
@@ -25,12 +25,12 @@ fn look(screen: &mut Screen) {
     }
 }
 
-fn on(screen: &Screen) -> Option<&str> {
+pub fn on(screen: &Screen) -> Option<&str> {
     screen.app.now.active.as_deref()
 }
 
 /// Nothing is opened or closed that would get in the way.
-fn quiet(screen: &mut Screen) {
+pub fn quiet(screen: &mut Screen) {
     for scene in &mut screen.app.kept.scenes {
         (scene.opens, scene.closes) = (Vec::new(), Vec::new());
     }
@@ -49,7 +49,7 @@ fn evening() -> Screen {
 }
 
 /// What a scene changes, as it is now.
-fn all(screen: &Screen) -> (String, Vec<(String, u8)>, usize, Vec<(String, u8)>) {
+pub fn all(screen: &Screen) -> (String, Vec<(String, u8)>, usize, Vec<(String, u8)>) {
     let world = screen.pc.world();
     (world.sound.main, world.volumes, world.on, world.bright)
 }

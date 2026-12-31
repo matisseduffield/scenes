@@ -188,6 +188,15 @@ impl App {
                 if let Some((_, end)) = self.now.ends().filter(|(id, _)| *id == scene.id) {
                     let left = name.right() + 24.0;
                     write(named, pos2(left, name.center().y + 0.5), &format!("until {}", scene::At::words(end.rem_euclid(1440) as u16)), medium(13.0), rect.right() - IN - left, QUIET.lerp_to_gamma(TEXT, 0.5).gamma_multiply(on));
+                } else if let Some((_, app)) = self.now.goes_with().filter(|(id, _)| *id == scene.id) {
+                    // Its logo, as a name would run into the picture.
+                    let app = app.clone();
+                    let (ink, y) = (QUIET.lerp_to_gamma(TEXT, 0.5).gamma_multiply(on), name.center().y + 0.5);
+                    let left = name.right() + 24.0;
+                    let room = rect.right() - IN - left;
+                    let until = write(named, pos2(left, y), "until", medium(13.0), room, ink);
+                    self.logo(named, pos2(until.right() + 15.0, y), 18.0, &app, on);
+                    write(named, pos2(until.right() + 30.0, y), "closes", medium(13.0), room - 30.0 - until.width(), ink);
                 }
             }
             if let Some(step) = running {
