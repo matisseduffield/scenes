@@ -6,9 +6,9 @@ use scenes::{
     system::Ask,
 };
 
-const TOP: f32 = 56.0;
+const TOP: f32 = 66.0;
 /// The picture as large as the page has room for, in the shape of a card.
-const HIGH: f32 = 205.0;
+const HIGH: f32 = 202.0;
 const TILE: Vec2 = vec2(66.0, 46.0);
 const APART: f32 = 10.0;
 /// As many as fit next to each other.
@@ -42,11 +42,11 @@ impl App {
     pub(super) fn dress_page(&mut self, ui: &mut egui::Ui, room: Rect, scene: &Scene) {
         let ctx = ui.ctx().clone();
         let left = room.left() + EDGE;
-        if icon_button(ui, pos2(left + 6.0, 28.0), 30.0, Icon::Left, "Back").clicked() {
+        if icon_button(ui, pos2(left + 6.0, TITLE), 30.0, Icon::Left, "Back").clicked() {
             self.step_back();
             return;
         }
-        write(ui.painter(), pos2(left + 30.0, 28.0), &format!("{} picture", scene.name), bold(20.0), 400.0, TEXT);
+        write(ui.painter(), pos2(left + 30.0, TITLE), &format!("{} picture", scene.name), bold(20.0), 400.0, TEXT);
         let wide = room.width() - 2.0 * EDGE;
         let view = self.backdrop(scene);
         self.preview(ui, Rect::from_min_size(pos2(left, room.top() + TOP), vec2(wide, HIGH)), scene, &view);

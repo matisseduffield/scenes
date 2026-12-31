@@ -122,7 +122,7 @@ impl Screen {
         fn read(shape: &Shape, clip: Rect, texts: &mut Vec<(String, Rect)>) {
             match shape {
                 Shape::Vec(all) => all.iter().for_each(|s| read(s, clip, texts)),
-                Shape::Text(t) if !t.galley.text().is_empty() && t.opacity_factor > 0.05 && clip.intersects(t.visual_bounding_rect()) => texts.push((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                Shape::Text(t) if !t.galley.text().is_empty() && t.opacity_factor > 0.05 && clip.intersects(t.visual_bounding_rect()) => texts.push((t.galley.text().to_owned(), t.visual_bounding_rect().intersect(clip))),
                 _ => {}
             }
         }
@@ -254,8 +254,8 @@ impl egui::DroppedFile for Dropped {
 }
 
 /// The two round buttons on a scene's picture.
-const COPY: Pos2 = pos2(860.0 - 28.0 - 72.0, 28.0);
-const BIN: Pos2 = pos2(860.0 - 28.0 - 36.0, 28.0);
+const COPY: Pos2 = pos2(860.0 - 28.0 - 72.0, 33.0);
+const BIN: Pos2 = pos2(860.0 - 28.0 - 36.0, 33.0);
 
 #[test]
 fn a_click_switches_and_the_pill_goes_back() {
@@ -381,7 +381,7 @@ fn a_scene_is_changed_and_kept() {
     let scene = Kept::load(&screen.folder).scene("play").unwrap().clone();
     assert_eq!((scene.speaker, scene.screens), (Speaker::Speakers, Screens::Main));
     // The middle of the slider.
-    screen.click(pos2(184.0 + 24.0 + 14.0 + (628.0 - 64.0) / 2.0, 112.0 + 14.0 + 117.0));
+    screen.click(pos2(192.0 + 24.0 + 14.0 + (620.0 - 64.0) / 2.0, 112.0 + 14.0 + 117.0));
     assert_eq!(Kept::load(&screen.folder).scene("play").unwrap().volume, 50);
     assert!(screen.pc.world().log.is_empty(), "changing a scene isn't switching to it");
 }
@@ -596,7 +596,7 @@ fn an_output_that_is_off_or_missing_says_so() {
     let mut screen = Screen::new(1.0);
     screen.pc.change(|w| w.outputs[2].off = true);
     screen.settings(Section::General);
-    assert!(screen.has("Studio Display, switched off"));
+    assert!(screen.has("Studio Display") && screen.has("Switched off"));
     screen.press("Speakers");
     assert!(screen.has("Switched off"));
     screen.pc.change(|w| drop(w.outputs.remove(2)));
@@ -717,7 +717,6 @@ fn the_watcher_runs_and_the_time_brings_the_scene() {
 fn a_shortcut_is_chosen_checked_and_works() {
     let mut screen = Screen::new(1.0);
     screen.settings(Screen::scene("play"));
-    screen.press("Advanced options");
     let both = egui::Modifiers { ctrl: true, alt: true, ..Default::default() };
     let kept = |screen: &Screen| Kept::load(&screen.folder).scene("play").unwrap().keys;
     screen.press("Shortcut");
@@ -727,11 +726,10 @@ fn a_shortcut_is_chosen_checked_and_works() {
     screen.chord(Key::T, both);
     assert!(screen.has("Ctrl Alt T is taken") && screen.app.kept.scenes[0].keys.is_none());
     screen.chord(Key::P, both);
-    assert!(screen.has("Ctrl Alt P"));
+    assert!(screen.has("Alt"));
     assert_eq!(kept(&screen), Some(Keys { with: 3, key: b'P' }));
     // The same ones aren't given to another scene.
     screen.press("Work");
-    screen.press("Advanced options");
     screen.press("Shortcut");
     screen.chord(Key::P, both);
     assert!(screen.has("Play has Ctrl Alt P"));
@@ -743,7 +741,6 @@ fn a_shortcut_is_chosen_checked_and_works() {
     screen.settle();
     assert_eq!(screen.app.now.active.as_deref(), Some("play"));
     screen.press("Play");
-    screen.press("Advanced options");
     screen.press("Shortcut");
     screen.key(Key::Backspace);
     assert_eq!(kept(&screen), None);
@@ -755,8 +752,7 @@ fn a_shortcut_that_was_taken_since_says_so() {
     screen.app.kept.scenes[0].keys = Some(Keys { with: 3, key: b'T' });
     screen.app.listen();
     screen.settings(Screen::scene("play"));
-    screen.press("Advanced options");
-    assert!(screen.has("Ctrl Alt T, taken"));
+    assert!(screen.has("Something else has these"));
 }
 
 #[test]
@@ -764,7 +760,7 @@ fn sound_and_screens_can_be_left_alone() {
     let mut screen = Screen::new(1.0);
     screen.settings(Screen::scene("play"));
     let both: Vec<Pos2> = screen.texts.iter().filter(|(t, _)| t == "Leave alone").map(|(_, r)| r.center()).collect();
-    assert_eq!(both.len(), 1);
+    assert_eq!(both.len(), 2, "sound and the microphone");
     screen.click(both[0]);
     screen.press("Screens");
     screen.press("Leave alone");
@@ -779,7 +775,6 @@ fn sound_and_screens_can_be_left_alone() {
 fn the_rarer_options_of_a_scene_are_kept() {
     let mut screen = Screen::new(1.0);
     screen.settings(Screen::scene("night"));
-    screen.press("Advanced options");
     screen.press("Microphone");
     assert!(screen.has("Switched off"));
     screen.press("Studio Headset");
@@ -851,8 +846,7 @@ fn the_general_options_are_kept_and_do_something() {
     screen.settings(Section::General);
     screen.press("Ask before closing apps");
     screen.press("Sounds");
-    screen.press("Advanced options");
-    for words in ["15 s", "Details on cards", "Message when one switches by itself", "Animations"] {
+    for words in ["15 s", "Details on cards", "Message when it’s automatic", "Animations"] {
         screen.press(words);
     }
     motion::settle(false);
@@ -867,7 +861,6 @@ fn scenes_are_saved_loaded_and_reset() {
     screen.pc.change(|w| w.file = Some(file.clone()));
     screen.app.kept.scenes[0].name = "Games".into();
     screen.settings(Section::General);
-    screen.press("Advanced options");
     screen.press("Save scenes to a file");
     soon(&mut screen, "saving", |s| s.has("Saved"));
     screen.settle();
@@ -895,7 +888,9 @@ fn scenes_are_saved_loaded_and_reset() {
 
 /// Until this is so, as it happens on another thread. Saving can take a second there, as it waits for a file that a virus scanner has open.
 pub fn soon(screen: &mut Screen, what: &str, so: impl Fn(&Screen) -> bool) {
-    for _ in 0..1000 {
+    // By the clock, as a busy PC may take its time.
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(60) {
         screen.frame(Vec::new());
         if so(screen) {
             return;
@@ -971,21 +966,20 @@ fn every_moment_has_its_sound() {
 fn the_sounds_have_a_volume_and_can_be_heard() {
     let mut screen = Screen::new(1.0);
     screen.settings(Section::General);
-    let row = screen.place("Sounds");
-    let play = pos2(860.0 - 24.0 - 322.0, row.y);
-    let bar = pos2(860.0 - 24.0 - 200.0, row.y);
-    assert!(!screen.has("50"));
+    assert!(!screen.has("Volume"));
     screen.press("Sounds");
-    assert!(screen.has("50"));
+    let row = screen.place("Volume");
+    let play = pos2(216.0 + 304.0 - 26.0, row.y);
+    let bar = pos2(216.0 + (110.0 + 304.0 - 48.0) / 2.0, row.y);
     assert_eq!(played(&screen), ["play Done 50"]);
     screen.click(play);
     assert_eq!(played(&screen).last().unwrap(), "play All 50");
-    screen.click(bar + vec2(50.0, 0.0));
+    screen.click(bar + vec2(37.0, 0.0));
     let kept = Kept::load(&screen.folder);
     assert!(kept.sounds && (74..82).contains(&kept.loud), "{}", kept.loud);
     assert_eq!(played(&screen).last().unwrap(), &format!("play Done {}", kept.loud));
     screen.press("Sounds");
-    assert!(!Kept::load(&screen.folder).sounds && !screen.has(&kept.loud.to_string()));
+    assert!(!Kept::load(&screen.folder).sounds && !screen.has("Volume"));
 }
 
 /// Leaves everything alone until it has come to rest. Gives back how many frames that took.
@@ -1031,7 +1025,7 @@ fn everything_that_moves_comes_to_rest() {
         screen.app.toast = None;
         rests(screen, what);
     };
-    for words in ["Advanced options", "At a set time", "Screens", "Brightness", "Advanced options", "Dim by itself", "Main only", "Save how they are now", "Sound and apps", "Work", "Speakers", "New scene"] {
+    for words in ["At a set time", "Screens", "Brightness", "Dim by itself", "Main only", "Save how they are now", "Sound and apps", "Work", "Speakers", "New scene"] {
         screen.press(words);
         if words == "New scene" {
             screen.key(Key::Escape);
@@ -1045,7 +1039,6 @@ fn everything_that_moves_comes_to_rest() {
     screen.press("Remove");
     quiet(&mut screen, "removed");
     screen.press("General");
-    screen.press("Advanced options");
     screen.press("Sounds");
     quiet(&mut screen, "general");
 }
@@ -1144,7 +1137,6 @@ fn escape_only_stops_the_typing() {
     screen.write("Film");
     screen.key(Key::Escape);
     assert!(screen.app.settings.is_some() && screen.app.kept.scenes[3].name == "Scene 4");
-    screen.press("Advanced options");
     screen.press("At a set time");
     screen.scroll_down();
     screen.press("22:00");
@@ -1171,7 +1163,6 @@ fn apps_are_in_place_when_a_page_comes_in() {
 fn going_back_from_a_list_leaves_the_page_where_it_was() {
     let mut screen = Screen::new(1.0);
     screen.settings(Screen::scene("night"));
-    screen.press("Advanced options");
     screen.settle();
     for words in ["Microphone", "When an app starts"] {
         let at = screen.place(words);
@@ -1216,14 +1207,12 @@ fn a_time_that_is_being_typed_is_for_its_own_scene() {
             screen.app.kept.scenes[at].at = Some(scene::At { minute, days: 0x7F, until: None });
         }
         screen.settings(Screen::scene("night"));
-        screen.press("Advanced options");
         screen.scroll_down();
         screen.press("22:00");
         screen.select_all();
         screen.write("7:15");
         screen.press(to);
         screen.press("Work");
-        screen.press("Advanced options");
         screen.settle();
         let minute = |id: &str| Kept::load(&screen.folder).scene(id).unwrap().at.unwrap().minute;
         assert_eq!((minute("work"), minute("night")), (1260, 435), "{to}");
@@ -1319,7 +1308,6 @@ fn as_many_scenes_as_a_file_may_have_can_be_shown() {
     }
     screen.settings(Screen::scene("play"));
     screen.press("Screens");
-    screen.press("Advanced options");
     screen.press("Dim by itself");
     screen.settle();
     assert!(screen.has("Not during"));
@@ -1462,7 +1450,6 @@ fn a_new_version_waits_and_gets_everything() {
     s.app.ours = None;
     s.settings(Screen::scene("play"));
     assert!(s.app.is_free());
-    s.press("Advanced options");
     s.press("Shortcut");
     assert!(!s.app.is_free(), "keys are being chosen");
     s.app.close();

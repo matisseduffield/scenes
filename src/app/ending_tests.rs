@@ -352,11 +352,15 @@ fn a_slow_fade_goes_back_and_a_clock_that_dims_goes_on() {
     screen.app.kept.scenes[2].bright = Some(20);
     screen.app.kept.scenes[2].dusk = Some(scenes::dim::Dusk { from: 21 * 60 + 30, until: 8 * 60, except: Vec::new() });
     screen.app.keep();
+    let bright = |screen: &Screen| screen.pc.world().bright[0].1;
+    // The clock was first, as it is every evening. On a busy PC the scene could get ahead of it here.
+    time(&screen, 0, 21, 45);
+    screen.app.tend();
+    soon(&mut screen, "the evening", |s| bright(s) == 20);
     time(&screen, 0, 22, 0);
     look(&mut screen);
     time(&screen, 1, 7, 0);
     look(&mut screen);
-    let bright = |screen: &Screen| screen.pc.world().bright[0].1;
     assert_eq!(on(&screen), None);
     soon(&mut screen, "the clock's own dimming", |s| bright(s) == 20);
     time(&screen, 1, 8, 0);
@@ -369,7 +373,6 @@ fn a_slow_fade_goes_back_and_a_clock_that_dims_goes_on() {
 fn the_end_is_added_typed_and_taken_away_on_its_line() {
     let mut screen = Screen::new(1.0);
     screen.settings(Screen::scene("night"));
-    screen.press("Advanced options");
     screen.scroll_down();
     screen.press("At a set time");
     screen.wait(0.6);

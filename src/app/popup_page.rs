@@ -317,14 +317,14 @@ impl App {
 
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
         let offer = notice::offer(&self.updates);
-        let first = offer.iter().map(|words| (0, (Icon::Get, BLUE, words.as_str(), None)));
-        let rest = [(Icon::Sliders, ORANGE, "Settings", None), (Icon::Plus, VIOLET, "New scene", None), (Icon::Windows, LEAF, "Start with Windows", Some(self.along)), (Icon::Power, RED, "Quit Scenes", None)];
-        for (at, (what, (icon, colour, words, on))) in first.chain((1..).zip(rest)).enumerate() {
+        let first = offer.iter().map(|words| (0, (Icon::Get, words.as_str(), None)));
+        let rest = [(Icon::Sliders, "Settings", None), (Icon::Plus, "New scene", None), (Icon::Windows, "Start with Windows", Some(self.along)), (Icon::Power, "Quit Scenes", None)];
+        for (at, (what, (icon, words, on))) in first.chain((1..).zip(rest)).enumerate() {
             let rect = Rect::from_min_size(sheet.min + vec2(MARGIN, MARGIN + at as f32 * OPTION), vec2(WIDTH - 2.0 * MARGIN, OPTION));
             let answer = press(ui, rect, Id::unique(("choice", what)), words);
             glow(ui.painter(), rect, 10.0, 18, near(ui.ctx(), &answer));
             focused(ui.painter(), rect, 10.0, &answer);
-            badge(ui.painter(), rect.left_center() + vec2(23.0, 0.0), icon, colour, 26.0);
+            sign(ui.painter(), rect.left_center() + vec2(23.0, 0.0), Mark::Of(icon), 18.0, ICON);
             write(ui.painter(), rect.left_center() + vec2(48.0, 0.0), words, bold(14.5), 180.0, TEXT);
             if let Some(on) = on {
                 toggle(ui, rect.right_center() - vec2(27.0, 0.0), answer.id, on);

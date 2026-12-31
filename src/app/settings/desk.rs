@@ -6,14 +6,15 @@ use scenes::{
     glow::{self, State},
 };
 
-const DESK: f32 = 240.0;
+const DESK: f32 = HIGH + 58.0;
+/// How high the main monitor may be drawn.
+const HIGH: f32 = 129.0;
 const STAND: Color32 = Color32::from_rgb(0x3A, 0x3E, 0x42);
 
 /// What of this part is open or being typed.
 #[derive(Default)]
 pub struct Part {
     pub on: bool,
-    more: bool,
     /// One of the two times, the second one if it's true.
     typing: Option<(bool, String)>,
     /// The times that were last seen, for when their row goes.
@@ -27,7 +28,7 @@ pub struct Part {
 impl Part {
     /// For another scene. Which part is shown stays.
     pub fn close(&mut self) {
-        (self.more, self.typing, self.dusk, self.sure, self.leaving) = (false, None, None, false, Vec::new());
+        (self.typing, self.dusk, self.sure, self.leaving) = (None, None, false, Vec::new());
     }
 
     /// A time is being typed, or something is being asked.
@@ -125,12 +126,6 @@ fn segments_wide(ui: &egui::Ui, words: &[&str]) -> f32 {
     words.iter().map(|word| segment(ui, word)).sum::<f32>() + 4.0
 }
 
-/// A line of a card that isn't pressed itself.
-fn plain(painter: &Painter, rect: Rect, words: &str) -> Rect {
-    painter.hline(rect.left() + 14.0..=rect.right(), rect.top(), Stroke::new(1.0, white(14)));
-    write(painter, rect.left_center() + vec2(51.0, 0.0), words, medium(14.0), 240.0, TEXT)
-}
-
 /// As large as it can be in this box.
 fn fit(shape: f32, room: Vec2) -> Vec2 {
     let wide = room.x.min(room.y * shape);
@@ -143,7 +138,7 @@ impl App {
         let Some(settings) = &mut self.settings else { return };
         let Some(to) = segments(ui, left, "part", &["Sound and apps", "Screens"], Some(usize::from(settings.desk.on)), Color32::from_black_alpha(110)) else { return };
         let ctx = ui.ctx();
-        (settings.desk.on, settings.scroll, settings.down) = (to == 1, 0.0, false);
+        (settings.desk.on, settings.scroll, settings.down) = (to == 1, 0.0, 0);
         settings.desk.stop_typing(ctx);
         settings.desk.unsure();
         if let Some((until, _)) = settings.timing.take() {
@@ -199,75 +194,59 @@ impl App {
     }
 
     pub(super) fn desk_part(&mut self, ui: &mut egui::Ui, body: Rect, scene: &Scene) {
-        let ctx = ui.ctx().clone();
-        let all = self.monitors();
-        let dims = scene.dusk.is_some() && scene.bright.is_some();
-        let Some(settings) = &mut self.settings else { return };
-        let more = settings.desk.more;
-        let open = motion::turn(&ctx, paged(Id::unique("desk advanced")), more, motion::SMOOTH);
-        let dusk = motion::turn(&ctx, Id::unique(("dusk there", &scene.id)), dims, motion::SMOOTH);
-        // One for which apps, once there are windows, and one for the other scenes, if there are any.
-        let saves = motion::turn(&ctx, Id::unique(("saves", &scene.id)), !scene.places.is_empty(), motion::SMOOTH);
-        let others = if self.kept.scenes.len() > 1 { 1.0 } else { 0.0 };
-        let rows = LINE * (4.0 + (2.0 + saves + others + dusk) * open);
-        let long = 14.0 + DESK + GAP + rows + 14.0;
-        if settings.down {
-            settings.scroll = f32::MAX;
-            settings.down = open < 1.0 || dims && dusk < 1.0;
-        }
-        let down = roll(ui, rolled(), &mut settings.scroll, body, long, 48.0);
-        let at = pos2(body.left() + EDGE, body.top() + 14.0 - down);
-        let full = body.width() - 2.0 * EDGE;
-        self.desk(ui, Rect::from_min_size(at, vec2(full, DESK)), scene, &all);
+        self.long_page(ui, body, &format!("desk {}", scene.id), |app, ui, room| app.desk_inside(ui, room, scene));
+    }
 
-        let card_rect = Rect::from_min_size(at + vec2(0.0, DESK + GAP), vec2(full, rows));
-        card(ui.painter(), card_rect);
-        let row = |at: f32| Rect::from_min_size(card_rect.min + vec2(0.0, at * LINE), vec2(card_rect.width(), LINE));
-        let can = scene.bright.is_some() || all.iter().any(|m| m.can != Can::Never);
-        let clicked = line(&fade(ui, 0.4 + 0.6 * motion::turn(&ctx, paged(Id::unique("can dim")), can, motion::QUICK)), row(0.0), Icon::Sun, AMBER.lerp_to_gamma(ORANGE, 0.6), "Brightness", End::Switch(scene.bright.is_some()), false).clicked();
-        if clicked && can {
-            let here = self.here.as_ref().map(|(here, _)| here.clone()).unwrap_or_default();
-            self.change(&scene.id, |s| if s.bright.is_some() { s.bright = None } else { s.light(&here) });
-        }
-        self.screens_row(ui, row(1.0), scene);
-        self.windows_row(ui, row(2.0), scene);
-        if line(ui, row(3.0), Icon::Sliders, GREY, "Advanced options", End::Switch(more), true).clicked()
-            && let Some(settings) = &mut self.settings
-        {
-            settings.desk.more ^= true;
-            settings.down = settings.desk.more;
-        }
-        if open > 0.0 {
-            let inner = &mut part(ui, card_rect);
-            inner.multiply_opacity(open);
-            if saves > 0.0 {
-                let rect = row(4.0);
-                let inner = &mut part(inner, rect.with_max_y(rect.top() + LINE * saves));
-                inner.multiply_opacity(saves);
-                self.apps_row(inner, rect, scene);
+    fn desk_inside(&mut self, ui: &egui::Ui, room: Rect, scene: &Scene) -> f32 {
+        let all = self.monitors();
+        let mut panes = Panes::new(ui, room, room.top() + 14.0);
+        panes.whole("", |rows| {
+            let rect = rows.room(DESK);
+            self.desk(ui, rect, scene, &all);
+            let words = ["Both", "Main only", "Leave alone"];
+            let at = if !scene.display { 2 } else { usize::from(scene.screens == Screens::Main) };
+            if let Some(to) = rows.choose(Mark::Screen, "Screens on", &words, Some(at)) {
+                self.change(&scene.id, |s| match to {
+                    0 => (s.screens, s.display) = (Screens::Both, true),
+                    1 => (s.screens, s.display) = (Screens::Main, true),
+                    _ => s.display = false,
+                });
             }
-            let at = 4.0 + saves;
-            if others > 0.0 {
-                self.copy_row(inner, row(at), scene);
-            }
-            self.fade_row(inner, row(at + others), scene);
-            self.dusk_rows(inner, &|to| row(at + others + 1.0 + to), scene, dims, dusk);
+        });
+        if self.kept.scenes.len() > 1 {
+            panes.left("", |rows| self.copy_row(rows, scene));
         }
-        scroll_bar(ui.painter(), body, long, down);
+        panes.left("Windows", |rows| self.windows_rows(rows, scene));
+        panes.right("Dimming", |rows| {
+            let can = scene.bright.is_some() || all.iter().any(|m| m.can != Can::Never);
+            if rows.switch(Of(Icon::Sun), "Brightness", &mut scene.bright.is_some()) {
+                if can {
+                    let here = self.here.as_ref().map(|(here, _)| here.clone()).unwrap_or_default();
+                    self.change(&scene.id, |s| if s.bright.is_some() { s.bright = None } else { s.light(&here) });
+                } else {
+                    self.say("These screens can’t be dimmed");
+                }
+            }
+            let at = FADES.iter().position(|f| *f == scene.fade);
+            if let Some(to) = rows.choose(Of(Icon::Bars), "Fade if it comes by itself", &["Off", "5 min", "30 min", "60 min"], at) {
+                self.change(&scene.id, |s| s.fade = FADES[to]);
+            }
+            self.dusk_rows(rows, scene, scene.dusk.is_some() && scene.bright.is_some());
+        });
+        panes.bottom()
     }
 
     // ------------------------------------------------------------ the drawing
 
     fn desk(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene, all: &[Drawn]) {
-        card(ui.painter(), rect);
-        let sizes: Vec<Vec2> = all.iter().map(|m| fit(m.shape, if m.main { vec2(300.0, 170.0) } else { vec2(216.0, if m.shape < 1.0 { 170.0 } else { 124.0 }) })).collect();
+        let sizes: Vec<Vec2> = all.iter().map(|m| fit(m.shape, if m.main { vec2(300.0, HIGH) } else { vec2(216.0, if m.shape < 1.0 { HIGH } else { 100.0 }) })).collect();
         // A slider needs some room, however narrow its monitor is.
         const LEAST: f32 = 150.0;
         const APART: f32 = 28.0;
         let across = |by: f32| sizes.iter().map(|s| (s.x * by).max(LEAST * by.min(1.0))).sum::<f32>() + APART * (sizes.len() - 1) as f32;
-        let by = ((rect.width() - 36.0) / across(1.0)).min(1.0);
+        let by = ((rect.width() - 12.0) / across(1.0)).min(1.0);
         let mut x = rect.center().x - across(by) / 2.0;
-        let floor = rect.top() + 16.0 + 170.0;
+        let floor = rect.top() + 9.0 + HIGH;
         for (monitor, size) in all.iter().zip(sizes) {
             let size = size * by;
             let column = size.x.max(LEAST * by);
@@ -367,7 +346,7 @@ impl App {
         let strong = motion::turn(ui.ctx(), id.with("strong"), can && scene.bright.is_some(), motion::QUICK);
         let ui = &fade(ui, 0.35 + 0.65 * strong);
         let (left, right) = (middle.x - wide / 2.0, middle.x + wide / 2.0);
-        draw(ui.painter(), pos2(left + 9.0, middle.y), Icon::Sun, 17.0, 1.5, AMBER);
+        draw(ui.painter(), pos2(left + 9.0, middle.y), Icon::Sun, 17.0, 1.5, ICON);
         let was = scene.level(&monitor.id).or(monitor.now).unwrap_or(100);
         let mut to = was;
         let bar = Rect::from_min_max(pos2(left + 26.0, middle.y - 11.0), pos2(right - 34.0, middle.y + 11.0));
@@ -428,27 +407,12 @@ impl App {
 
     // ------------------------------------------------------------ the rows
 
-    fn screens_row(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
-        plain(ui.painter(), rect, "Screens on");
-        output_mark(ui.painter(), rect.left_center() + vec2(26.0, 0.0), Plays::Monitor);
-        let words = ["Both", "Main only", "Leave alone"];
-        let at = if !scene.display { 2 } else { usize::from(scene.screens == Screens::Main) };
-        let left = pos2(rect.right() - 13.0 - segments_wide(ui, &words), rect.center().y);
-        if let Some(to) = segments(ui, left, "screens", &words, Some(at), white(12)) {
-            self.change(&scene.id, |s| match to {
-                0 => (s.screens, s.display) = (Screens::Both, true),
-                1 => (s.screens, s.display) = (Screens::Main, true),
-                _ => s.display = false,
-            });
-        }
-    }
-
-    fn windows_row(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
-        let flipped = line(ui, rect, Icon::Copy, VIOLET, "Put windows back", End::Switch(scene.puts), true).clicked();
-        let words = "Save how they are now";
-        let wide = button_width(ui, words, false);
-        let place = Rect::from_min_size(pos2(rect.right() - 13.0 - 34.0 - 14.0 - wide, rect.center().y - 15.0), vec2(wide, 30.0));
-        let pressed = button_done(ui, place, Id::unique("save windows"), words, None, Kind::Quiet, true, ticked(ui.ctx(), Id::unique("save windows")));
+    fn windows_rows(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
+        let flipped = rows.switch(Of(Icon::Copy), "Put windows back", &mut scene.puts.clone());
+        let place = rows.room(40.0);
+        let place = place.with_max_y(place.top() + 32.0);
+        let ui = rows.ui();
+        let pressed = button_done(ui, place, Id::unique("save windows"), "Save how they are now", None, Kind::Quiet, true, ticked(ui.ctx(), Id::unique("save windows")));
         if pressed || flipped && !scene.puts && scene.places.is_empty() {
             let (id, apps) = (scene.id.clone(), scene.opens.clone());
             self.ask(move |pc, tell| {
@@ -458,6 +422,7 @@ impl App {
         } else if flipped {
             self.change(&scene.id, |s| s.puts ^= true);
         }
+        rows.now_and_then(&format!("saves {}", scene.id), !scene.places.is_empty(), |rows| self.apps_rows(rows, scene));
     }
 
     /// The windows as they are now. Whoever saves them wants them put back.
@@ -500,15 +465,11 @@ impl App {
     }
 
     /// The apps with saved windows. One that's pressed stays where it is on a switch, or doesn't any more.
-    fn apps_row(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
-        let ctx = ui.ctx().clone();
+    fn apps_rows(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
         let sure = self.settings.as_ref().is_some_and(|s| s.desk.sure);
-        let all = ui;
-        let ui = &fade(all, motion::fresh(&ctx, Id::unique("forget asked"), sure, motion::SMOOTH));
         if sure {
-            plain(ui.painter(), rect, &format!("Forget {}?", counted(scene.places.len())));
-            badge(ui.painter(), rect.left_center() + vec2(26.0, 0.0), Icon::Bin, RED, 26.0);
-            let Some(yes) = self.answers(ui, rect.right_center() - vec2(13.0, 0.0), [("Forget", Kind::Danger), ("Keep", Kind::Quiet)]) else { return };
+            rows.bare(Of(Icon::Bin), &format!("Forget {}?", counted(scene.places.len())));
+            let Some(yes) = self.pair(rows, [("Forget", Kind::Danger), ("Keep", Kind::Quiet)]) else { return };
             if yes {
                 self.windows_go(&scene.id);
                 let was = Undo::One(Box::new(scene.clone()));
@@ -520,12 +481,14 @@ impl App {
             }
             return;
         }
-        plain(ui.painter(), rect, "Apps put back");
-        badge(ui.painter(), rect.left_center() + vec2(26.0, 0.0), Icon::Windows, VIOLET, 26.0);
-        if icon_button(ui, pos2(rect.right() - 13.0 - 13.0, rect.center().y), 30.0, Icon::Bin, "Forget windows").clicked()
+        let rect = rows.bare(Of(Icon::Windows), "Apps put back");
+        let below = rows.room(38.0);
+        let (ui, ctx) = (rows.ui(), rows.ui().ctx().clone());
+        if icon_button(ui, pos2(rect.right() - 26.0, rect.center().y), 30.0, Icon::Bin, "Forget windows").clicked()
             && let Some(settings) = &mut self.settings
         {
             settings.desk.sure = true;
+            settings.down = DOWN;
         }
         let mut exes: Vec<&String> = Vec::new();
         for place in &scene.places {
@@ -535,14 +498,14 @@ impl App {
         }
         exes.truncate(24);
         let known: Vec<scene::App> = self.kept.scenes.iter().flat_map(|s| s.opens.iter().chain(&s.closes)).cloned().collect();
-        let step = (400.0 / exes.len() as f32).min(38.0);
-        let mut left = rect.right() - 13.0 - 34.0 - step * exes.len() as f32;
+        let step = ((below.width() - UNDER) / exes.len() as f32).min(38.0);
+        let mut left = below.left() + UNDER;
         let puts = motion::turn(&ctx, Id::unique(("puts", &scene.id)), scene.puts, motion::QUICK);
         let ui = &fade(ui, 0.45 + 0.55 * puts);
         for exe in exes {
             let app = scene::App::new(&places::app_name(exe, &known), exe);
             let size = 30.0f32.min(step - 2.0);
-            let tile = Rect::from_center_size(pos2(left + step / 2.0, rect.center().y), Vec2::splat(size));
+            let tile = Rect::from_center_size(pos2(left + step / 2.0 - 3.0, below.top() + 16.0), Vec2::splat(size));
             left += step;
             let answer = press(ui, tile, Id::unique(("app put", exe)), &format!("Put {} back", app.name));
             let on = motion::turn(&ctx, paged(answer.id.with("on")), !scene.out.contains(exe), motion::QUICK);
@@ -560,14 +523,15 @@ impl App {
     }
 
     /// The other scenes. Pressing one takes over how it has its screens.
-    fn copy_row(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
-        plain(ui.painter(), rect, "Copy from");
-        badge(ui.painter(), rect.left_center() + vec2(26.0, 0.0), Icon::Down, BLUE, 26.0);
+    fn copy_row(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
+        let rect = rows.bare(Of(Icon::Down), "Copy from");
+        let ui = rows.ui();
         let others: Vec<Scene> = self.kept.scenes.iter().filter(|s| s.id != scene.id).cloned().collect();
-        let step = (400.0 / others.len() as f32).min(48.0);
-        let mut left = rect.right() - 13.0 - step * others.len() as f32 + 8.0;
+        let step = (178.0 / others.len() as f32).min(48.0);
+        let apart = (step / 6.0).min(8.0);
+        let mut left = rect.right() - 13.0 - step * others.len() as f32 + apart;
         for other in &others {
-            let tile = Rect::from_min_size(pos2(left, rect.center().y - 14.0), vec2(step - 8.0, 28.0));
+            let tile = Rect::from_min_size(pos2(left, rect.center().y - 14.0), vec2(step - apart, 28.0));
             left += step;
             let answer = press(ui, tile, Id::unique(("copy from", &other.id)), &format!("Copy from {}", other.name));
             let done = ticked(ui.ctx(), answer.id);
@@ -589,20 +553,8 @@ impl App {
         }
     }
 
-    fn fade_row(&mut self, ui: &egui::Ui, rect: Rect, scene: &Scene) {
-        let name = plain(ui.painter(), rect, "Fade slowly");
-        badge(ui.painter(), rect.left_center() + vec2(26.0, 0.0), Icon::Bars, ORANGE, 26.0);
-        write(ui.painter(), pos2(name.right() + 8.0, rect.center().y), "if it comes by itself", medium(12.5), 160.0, QUIET);
-        let words = ["Off", "5 min", "30 min", "60 min"];
-        let at = FADES.iter().position(|f| *f == scene.fade);
-        let left = pos2(rect.right() - 13.0 - segments_wide(ui, &words), rect.center().y);
-        if let Some(to) = segments(ui, left, "fade", &words, at, white(12)) {
-            self.change(&scene.id, |s| s.fade = FADES[to]);
-        }
-    }
-
-    fn dusk_rows(&mut self, ui: &mut egui::Ui, row: &dyn Fn(f32) -> Rect, scene: &Scene, dims: bool, there: f32) {
-        if line(ui, row(0.0), Icon::Clock, VIOLET, "Dim by itself", End::Switch(dims), true).clicked() {
+    fn dusk_rows(&mut self, rows: &mut Rows<'_>, scene: &Scene, dims: bool) {
+        if rows.switch(Of(Icon::Clock), "Dim by itself", &mut dims.clone()) {
             let here = self.here.as_ref().map(|(here, _)| here.clone()).unwrap_or_default();
             self.change(&scene.id, |s| {
                 if dims {
@@ -614,8 +566,8 @@ impl App {
                 }
             });
             if let Some(settings) = &mut self.settings {
-                settings.desk.stop_typing(ui.ctx());
-                settings.down = !dims;
+                settings.desk.stop_typing(rows.ui().ctx());
+                settings.down = if dims { 0 } else { DOWN };
             }
         }
         let Some(settings) = &mut self.settings else { return };
@@ -623,13 +575,16 @@ impl App {
             settings.desk.dusk = scene.dusk.clone();
         }
         // On its way out it still shows the times that were there.
-        let Some(dusk) = settings.desk.dusk.clone().filter(|_| there > 0.0) else { return };
-        let rect = row(1.0);
-        let inner = &mut part(ui, rect.with_max_y(rect.top() + LINE * there));
-        inner.multiply_opacity(there);
+        let Some(dusk) = settings.desk.dusk.clone() else { return };
+        rows.now_and_then(&format!("dusk {}", scene.id), dims, |rows| self.dusk_times(rows, scene, &dusk));
+    }
+
+    fn dusk_times(&mut self, rows: &mut Rows<'_>, scene: &Scene, dusk: &Dusk) {
+        let rect = rows.room(36.0);
+        let inner = &mut part(rows.ui(), rect.expand(3.0));
         let y = rect.center().y;
-        let from = Rect::from_min_size(pos2(rect.left() + 51.0, y - 15.0), vec2(70.0, 30.0));
-        let until = from.translate(vec2(70.0 + 32.0, 0.0));
+        let from = Rect::from_min_size(pos2(rect.left() + UNDER, y - 15.0), vec2(74.0, 30.0));
+        let until = from.translate(vec2(74.0 + 34.0, 0.0));
         write_mid(inner.painter(), pos2((from.right() + until.left()) / 2.0, y), "to", medium(13.5), 30.0, QUIET);
         let new_from = self.dusk_field(inner, from, false, dusk.from);
         let new_until = self.dusk_field(inner, until, true, dusk.until);
@@ -645,11 +600,14 @@ impl App {
         if others.is_empty() {
             return;
         }
-        let step = (270.0 / others.len() as f32).min(48.0);
-        let mut left = rect.right() - 13.0 - step * others.len() as f32 + 8.0;
-        write_to(inner.painter(), pos2(left - 12.0, y), "Not during", medium(13.5), 90.0, QUIET);
+        let rect = rows.room(40.0);
+        let (inner, y) = (rows.ui(), rect.center().y - 1.0);
+        write(inner.painter(), pos2(rect.left() + UNDER, y), "Not during", medium(13.5), 80.0, QUIET);
+        let step = (165.0 / others.len() as f32).min(48.0);
+        let apart = (step / 6.0).min(8.0);
+        let mut left = rect.right() - 1.0 - step * others.len() as f32 + apart;
         for other in &others {
-            let tile = Rect::from_min_size(pos2(left, y - 14.0), vec2(step - 8.0, 28.0));
+            let tile = Rect::from_min_size(pos2(left, y - 14.0), vec2(step - apart, 28.0));
             left += step;
             let answer = press(inner, tile, Id::unique(("not during", &other.id)), &format!("Not during {}", other.name));
             let out = dusk.except.contains(&other.id);
