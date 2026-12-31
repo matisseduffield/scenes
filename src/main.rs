@@ -7,12 +7,13 @@ use popup::{look, platform};
 use scenes::NAME;
 
 fn main() {
-    let how = app::Start::read(std::env::args().skip(1));
+    let mut how = app::Start::read(std::env::args().skip(1));
     platform::call_it(how.name());
     if how.quit {
         platform::quit_other();
         return;
     }
+    how.quietly |= popup::store::came_along();
     let (demo, quietly) = (how.demo, how.quietly);
     if !platform::first_instance(quietly) {
         return;

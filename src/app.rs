@@ -506,6 +506,7 @@ impl App {
             motion::settle(app.kept.still);
             (app.unseen, app.open, app.high) = (false, true, platform::free_height());
             app.look_along();
+            app.asks_again();
             motion::begin(&cc.egui_ctx, opening());
             // Windows may have given the focus to nobody.
             platform::watch();
@@ -610,6 +611,16 @@ impl App {
 
     // ------------------------------------------------------------ what comes in from outside
 
+    /// Whether the card that asks about new versions is there this time.
+    fn asks_again(&self) {
+        notice::opened(&self.ctx, &self.updates, (!cfg!(test)).then(platform::room));
+    }
+
+    /// How much higher the window is for it.
+    fn extra(&self) -> f32 {
+        if self.page == Page::Main { notice::extra(&self.ctx, self.whole().y - 2.0 * ROOM) } else { 0.0 }
+    }
+
     fn take_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -630,6 +641,7 @@ impl App {
                     self.high = (self.free)();
                     self.look_along();
                     self.show_dims();
+                    self.asks_again();
                     // Written down once it's closed: saving takes a moment, and the popup would come that much later.
                     let here = platform::anchor();
                     self.elsewhere |= self.kept.anchor != here;
@@ -1120,8 +1132,8 @@ impl App {
             self.along ^= true;
             return;
         }
-        if platform::set_starts_with_windows(!self.along).is_err() {
-            self.say("Windows refused that");
+        if let Err(why) = platform::set_starts_with_windows(!self.along) {
+            self.say(if popup::store::from_store() { &why } else { "Windows refused that" });
         }
         self.look_along();
     }
@@ -1535,9 +1547,12 @@ impl App {
             return;
         }
         let whole = self.whole();
-        let sheet = Rect::from_min_size(Pos2::ZERO, whole).shrink(ROOM);
+        let extra = self.extra();
+        let all = Rect::from_min_size(Pos2::ZERO, whole + vec2(0.0, extra)).shrink(ROOM);
+        let sheet = notice::beside(&ctx, all, extra);
+        let asks = notice::card_at(&ctx, all);
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)) && !asks.is_some_and(|card| card.contains(at)));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
@@ -1568,7 +1583,8 @@ impl App {
             there *= 1.0 - motion::ease(gone / motion::QUICK);
         }
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-            let sheet = sheet.translate(vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open) + 4.0 * (open - there))));
+            let up = vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open) + 4.0 * (open - there)));
+            let (sheet, all) = (sheet.translate(up), all.translate(up));
             ui.multiply_opacity(there);
             look::sheet(ui.painter(), sheet);
             let page = self.page;
@@ -1585,16 +1601,21 @@ impl App {
             if page == Page::Main && self.settings.is_none() && notice::badge(ui, sheet, &self.updates) {
                 self.page = Page::News;
             }
+            if page == Page::Main && self.page == Page::Main && self.settings.is_none()
+                && let Some(answer) = notice::ask(ui, all, NAME, own_logo)
+            {
+                self.updates.answer(answer);
+            }
             if self.leaving.is_some() {
                 // Nothing on it can be pressed any more.
-                ui.interact(sheet, Id::unique("leaving"), Sense::click_and_drag());
+                ui.interact(all, Id::unique("leaving"), Sense::click_and_drag());
             }
         });
         if self.settings.is_some() {
             // It becomes another window from the next frame on.
             return;
         }
-        let size = if gone { whole } else { self.whole() };
+        let size = (if gone { whole } else { self.whole() }) + vec2(0.0, self.extra());
         let size = (size * ctx.pixels_per_point()).round();
         if size != self.size {
             self.size = size;
@@ -1802,7 +1823,7 @@ impl eframe::App for App {
         }
         self.take_events();
         self.lend();
-        notice::tend(&self.updates, NAME, self.lent);
+        notice::tend(&self.updates, NAME, self.lent, self.settings.is_none());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

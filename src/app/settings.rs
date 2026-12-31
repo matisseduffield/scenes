@@ -1477,7 +1477,7 @@ impl App {
 
     fn about(&mut self, ui: &egui::Ui, room: Rect) {
         let painter = ui.painter();
-        let middle = pos2(room.center().x, 118.0);
+        let middle = pos2(room.center().x, 104.0);
         own_logo(painter, middle, 88.0);
         write_mid(painter, middle + vec2(0.0, 72.0), NAME, bold(22.0), 200.0, TEXT);
         let version = format!("Version {VERSION}{}", if self.real() { "" } else { ", demo" });
@@ -1507,8 +1507,12 @@ impl App {
                 write(painter, rect.min + vec2(14.0, 83.0), then, medium(12.5), wide - 20.0, QUIET);
             }
         }
-        notice::switch(ui, place(114.0, notice::SWITCH), &self.updates);
-        let rect = place(124.0 + notice::SWITCH, LINE);
+        // The Store brings new versions, so there's no switch for them then.
+        let switch = if notice::from_store() { 0.0 } else { notice::SWITCHES + 10.0 };
+        if switch > 0.0 {
+            notice::switches(ui, place(114.0, notice::SWITCHES), &self.updates, "While it’s closed");
+        }
+        let rect = place(114.0 + switch, LINE);
         card(painter, rect);
         if line(ui, rect, Icon::Folder, "Files", End::More, false).clicked() {
             platform::show_folder(&self.folder);
