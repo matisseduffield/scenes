@@ -98,7 +98,7 @@ impl Screen {
     }
 
     pub fn size(&self) -> Vec2 {
-        if self.app.settings.is_some() { SETTINGS } else { self.app.whole() }
+        if self.app.settings.is_some() { SETTINGS } else { self.app.whole() + vec2(0.0, self.app.extra()) }
     }
 
     pub fn wait(&mut self, seconds: f32) {
@@ -1416,6 +1416,39 @@ fn closing_a_window_leaves_scenes_running() {
         // There's no graphics card here to tell what the settings let go of.
         out.textures_delta.clear();
         assert!(out.viewport_output.values().flat_map(|v| &v.commands).any(|command| *command == egui::ViewportCommand::CancelClose));
+    }
+}
+
+/// Every time it opens until there's an answer, and never after.
+#[test]
+fn it_asks_once_how_someone_wants_new_versions() {
+    const ASKS: &str = "Keep Scenes up to date?";
+    for (answer, on, auto) in [("Automatically", true, true), ("Just tell me", true, false), ("No", false, false)] {
+        let mut s = Screen::new(1.0);
+        s.open(false);
+        let (small, page) = (s.size(), s.app.page);
+        assert!(!s.words().contains(&ASKS));
+        s.app.updates.pretend_new();
+        for _ in 0..2 {
+            s.app.close();
+            s.open(false);
+            assert_eq!(s.size() - small, vec2(0.0, 114.0));
+            assert!(s.words().contains(&ASKS) && s.app.page == page);
+            assert!(!s.app.updates.on() && !s.app.folder.join("updates.json").exists(), "nothing goes online before that");
+        }
+        // Beside its buttons nothing happens, and the popup stays.
+        s.press(ASKS);
+        assert!(s.app.updates.asks() && s.words().contains(&ASKS) && s.app.page == page);
+        s.press(answer);
+        s.wait(0.5);
+        assert_eq!((s.app.updates.on(), s.app.updates.auto()), (on, auto));
+        assert!(!s.words().contains(&ASKS) && s.app.page == page);
+        s.app.close();
+        s.open(false);
+        assert!(!s.words().contains(&ASKS) && s.size() == small);
+        s.settings(Section::About);
+        s.press("Update automatically");
+        assert_eq!((s.app.updates.on(), s.app.updates.auto()), (on, !auto));
     }
 }
 

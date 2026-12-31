@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.webp" alt="Scenes: sound, screens and apps for Play, Work and Night"></p>
 
 <p align="center"><a href="https://github.com/matisseduffield/scenes/releases/latest/download/Scenes.exe"><img src="docs/download.webp" width="260" alt="Download for Windows"></a><br>
-<sub>One small program. No installer, no account. Online only to look for new versions, if you switch that on.</sub></p>
+<sub>One small program. No installer, no account. Online only to look for new versions, if you say yes to that.</sub></p>
 
 - **One click** sets the sound, the screens and the open apps.
 - **Go back** puts things as they were.
