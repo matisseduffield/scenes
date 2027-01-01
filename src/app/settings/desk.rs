@@ -228,7 +228,7 @@ impl App {
                 }
             }
             let at = FADES.iter().position(|f| *f == scene.fade);
-            if let Some(to) = rows.choose(Of(Icon::Bars), "Fade if it comes by itself", &["Off", "5 min", "30 min", "60 min"], at) {
+            if let Some(to) = rows.choose(Of(Icon::Bars), "Fade in when it starts by itself", &["Off", "5 min", "30 min", "60 min"], at) {
                 self.change(&scene.id, |s| s.fade = FADES[to]);
             }
             self.dusk_rows(rows, scene, scene.dusk.is_some() && scene.bright.is_some());
@@ -408,7 +408,7 @@ impl App {
     // ------------------------------------------------------------ the rows
 
     fn windows_rows(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
-        let flipped = rows.switch(Of(Icon::Copy), "Put windows back", &mut scene.puts.clone());
+        let flipped = rows.switch(Of(Icon::Copy), "Arrange windows", &mut scene.puts.clone());
         let place = rows.room(40.0);
         let place = place.with_max_y(place.top() + 32.0);
         let ui = rows.ui();
@@ -481,7 +481,7 @@ impl App {
             }
             return;
         }
-        let rect = rows.bare(Of(Icon::Windows), "Apps put back");
+        let rect = rows.bare(Of(Icon::Windows), "Apps it arranges");
         let below = rows.room(38.0);
         let (ui, ctx) = (rows.ui(), rows.ui().ctx().clone());
         if icon_button(ui, pos2(rect.right() - 26.0, rect.center().y), 30.0, Icon::Bin, "Forget windows").clicked()
@@ -554,7 +554,7 @@ impl App {
     }
 
     fn dusk_rows(&mut self, rows: &mut Rows<'_>, scene: &Scene, dims: bool) {
-        if rows.switch(Of(Icon::Clock), "Dim by itself", &mut dims.clone()) {
+        if rows.switch(Of(Icon::Clock), "Dim at a set time", &mut dims.clone()) {
             let here = self.here.as_ref().map(|(here, _)| here.clone()).unwrap_or_default();
             self.change(&scene.id, |s| {
                 if dims {

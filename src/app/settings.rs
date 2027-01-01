@@ -519,7 +519,7 @@ impl App {
             self.keys_row(rows, scene);
             self.mic_row(rows, scene);
         });
-        panes.right("By itself", |rows| {
+        panes.right("Starts by itself", |rows| {
             self.clock_rows(rows, scene);
             self.starts_rows(rows, scene);
         });
@@ -1310,7 +1310,7 @@ impl App {
                 self.kept.patience = WAITS[to];
                 self.keep();
             }
-            if rows.switch(Of(Icon::Message), "Message when it’s automatic", &mut self.kept.tell) {
+            if rows.switch(Of(Icon::Message), "Say when one starts by itself", &mut self.kept.tell) {
                 self.keep();
             }
         });
@@ -1338,7 +1338,7 @@ impl App {
         let sure = self.settings.as_ref().is_some_and(|s| s.sure);
         if sure {
             rows.bare(Of(Icon::Undo), "Replace all your scenes?");
-        } else if rows.more(Of(Icon::Undo), "Original scenes", "")
+        } else if rows.more(Of(Icon::Undo), "Bring back the first scenes", "")
             && let Some(settings) = &mut self.settings
         {
             settings.sure = true;
@@ -1495,11 +1495,11 @@ impl App {
         // The Store brings new versions, so there's no switch for them then.
         let switch = if notice::from_store() { 0.0 } else { notice::SWITCHES + 10.0 };
         if switch > 0.0 {
-            notice::switches(ui, place(114.0 - less, notice::SWITCHES), &self.updates, "While it’s closed");
+            notice::switches(ui, place(114.0 - less, notice::SWITCHES), &self.updates, "When you’re not using it");
         }
         let rect = place(114.0 - less + switch, LINE);
         card(painter, rect);
-        if line(ui, rect, Icon::Folder, "Files", End::More, false).clicked() {
+        if line(ui, rect, Icon::Folder, "Show its files", End::More, false).clicked() {
             platform::show_folder(&self.folder);
         }
         if let Some(address) = pressed {

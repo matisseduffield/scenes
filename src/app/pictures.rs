@@ -286,7 +286,7 @@ fn pictures() {
             screen.press("General");
             save("c4 general", &screen);
             save("e8 general advanced", &screen);
-            screen.press("Original scenes");
+            screen.press("Bring back the first scenes");
             save("e9 reset", &screen);
             screen.press("Keep");
             screen.press("Speakers");
@@ -378,7 +378,7 @@ fn desks() {
     save("s1 two monitors", &two);
     save("s2 advanced", &two);
     two.press("30 min");
-    two.press("Dim by itself");
+    two.press("Dim at a set time");
     two.wait(0.5);
     two.app.kept.scenes[1].dusk.as_mut().unwrap().except = vec!["play".into()];
     two.settle();
@@ -388,7 +388,7 @@ fn desks() {
     apps.app.kept.scenes[1].out = vec!["discord.exe".into()];
     apps.settle();
     save("s10 one app left out", &apps);
-    let bin = apps.place("Apps put back");
+    let bin = apps.place("Apps it arranges");
     apps.click(pos2(520.0 - 26.0, bin.y));
     apps.wait(0.5);
     save("s11 forget asks", &apps);

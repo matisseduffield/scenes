@@ -846,7 +846,7 @@ fn the_general_options_are_kept_and_do_something() {
     screen.settings(Section::General);
     screen.press("Ask before closing apps");
     screen.press("Sounds");
-    for words in ["15 s", "Details on cards", "Message when it’s automatic", "Animations"] {
+    for words in ["15 s", "Details on cards", "Say when one starts by itself", "Animations"] {
         screen.press(words);
     }
     motion::settle(false);
@@ -865,11 +865,11 @@ fn scenes_are_saved_loaded_and_reset() {
     soon(&mut screen, "saving", |s| s.has("Saved"));
     screen.settle();
     assert!(screen.has("Saved"));
-    screen.press("Original scenes");
+    screen.press("Bring back the first scenes");
     assert!(screen.has("Replace all your scenes?"));
     screen.press("Keep");
     assert_eq!(screen.app.kept.scenes[0].name, "Games");
-    screen.press("Original scenes");
+    screen.press("Bring back the first scenes");
     screen.press("Replace");
     assert!(screen.has("Original scenes are back") && screen.app.kept == Kept { scenes: Kept::default().scenes, ..screen.app.kept.clone() });
     screen.press("Undo");
@@ -1025,7 +1025,7 @@ fn everything_that_moves_comes_to_rest() {
         screen.app.toast = None;
         rests(screen, what);
     };
-    for words in ["At a set time", "Screens", "Brightness", "Dim by itself", "Main only", "Save how they are now", "Sound and apps", "Work", "Speakers", "New scene"] {
+    for words in ["At a set time", "Screens", "Brightness", "Dim at a set time", "Main only", "Save how they are now", "Sound and apps", "Work", "Speakers", "New scene"] {
         screen.press(words);
         if words == "New scene" {
             screen.key(Key::Escape);
@@ -1308,7 +1308,7 @@ fn as_many_scenes_as_a_file_may_have_can_be_shown() {
     }
     screen.settings(Screen::scene("play"));
     screen.press("Screens");
-    screen.press("Dim by itself");
+    screen.press("Dim at a set time");
     screen.settle();
     assert!(screen.has("Not during"));
 }
@@ -1462,7 +1462,7 @@ fn looking_for_versions_is_off_until_its_switched_on() {
     assert!(s.app.updates.on() && std::fs::read_to_string(&said).unwrap().contains("\"on\": true"));
     found(&s, renew::Stage::Found);
     s.wait(0.5);
-    assert!(s.words().contains(&"Longer names") && s.words().contains(&"Files"));
+    assert!(s.words().contains(&"Longer names") && s.words().contains(&"Show its files"));
     s.press("Tell me about new versions");
     assert!(!s.app.updates.on());
 }

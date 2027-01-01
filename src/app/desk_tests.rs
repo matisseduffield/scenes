@@ -30,7 +30,7 @@ fn slider(screen: &Screen, number: &str) -> (Pos2, Pos2) {
 #[test]
 fn everything_about_screens_starts_off() {
     let screen = page("play");
-    assert!(["Brightness", "Screens on", "Put windows back", "Fade if it comes by itself"].iter().all(|w| screen.has(w)));
+    assert!(["Brightness", "Screens on", "Arrange windows", "Fade in when it starts by itself"].iter().all(|w| screen.has(w)));
     let scene = &screen.app.kept.scenes[0];
     assert_eq!((scene.bright, scene.puts, scene.fade, scene.dusk.is_none()), (None, false, 0, true));
     assert!(!screen.log().iter().any(|l| l.starts_with("bright") || l.starts_with("put")));
@@ -97,12 +97,12 @@ fn windows_are_saved_in_one_click() {
     assert_eq!((work.places.len(), work.puts), (4, true));
     screen.wait(0.3);
     assert!(screen.has("4 windows saved"));
-    screen.press("Put windows back");
+    screen.press("Arrange windows");
     assert!(!kept(&screen, "work").puts && kept(&screen, "work").places.len() == 4);
     // With nothing saved yet, the switch saves them as well.
     screen.press("Play");
     screen.settle();
-    screen.press("Put windows back");
+    screen.press("Arrange windows");
     soon(&mut screen, "saved", |s| s.app.kept.scenes[0].puts);
     assert_eq!(kept(&screen, "play").places.len(), 4);
 }
@@ -112,7 +112,7 @@ fn the_rarer_screen_options_are_kept() {
     let mut screen = page("night");
     screen.settle();
     screen.press("30 min");
-    screen.press("Dim by itself");
+    screen.press("Dim at a set time");
     screen.settle();
     let night = kept(&screen, "night");
     assert_eq!((night.fade, night.bright.is_some()), (30, true));
@@ -137,7 +137,7 @@ fn the_rarer_screen_options_are_kept() {
     assert_eq!(dusk(&screen).except, ["play"]);
     screen.click(left_out);
     assert!(dusk(&screen).except.is_empty());
-    screen.press("Dim by itself");
+    screen.press("Dim at a set time");
     assert_eq!(kept(&screen, "night").dusk, None);
 }
 
@@ -300,7 +300,7 @@ fn on_row(screen: &Screen, words: &str, from_right: f32) -> Pos2 {
 
 /// The last of four apps that are put back.
 fn last_app(screen: &Screen) -> Pos2 {
-    pos2(192.0 + 24.0 + 41.0 + 3.5 * 38.0 - 3.0, screen.place("Apps put back").y + 36.0)
+    pos2(192.0 + 24.0 + 41.0 + 3.5 * 38.0 - 3.0, screen.place("Apps it arranges").y + 36.0)
 }
 
 fn heard(screen: &Screen, cue: &str) -> usize {
@@ -310,7 +310,7 @@ fn heard(screen: &Screen, cue: &str) -> usize {
 #[test]
 fn an_app_can_be_left_out_and_taken_back() {
     let mut screen = with_windows();
-    assert!(screen.has("Apps put back") && screen.has("Copy from"));
+    assert!(screen.has("Apps it arranges") && screen.has("Copy from"));
     let last = last_app(&screen);
     screen.click(last);
     let work = kept(&screen, "work");
@@ -341,20 +341,20 @@ fn an_app_can_be_left_out_and_taken_back() {
 fn forgetting_the_windows_asks_first_and_can_be_undone() {
     let mut screen = with_windows();
     let was = kept(&screen, "work");
-    let bin = |screen: &Screen| on_row(screen, "Apps put back", 26.0);
+    let bin = |screen: &Screen| on_row(screen, "Apps it arranges", 26.0);
     screen.click(bin(&screen));
     assert!(screen.has("Forget 4 windows?") && kept(&screen, "work") == was);
     screen.press("Keep");
     screen.settle();
-    assert!(screen.has("Apps put back") && kept(&screen, "work") == was);
+    assert!(screen.has("Apps it arranges") && kept(&screen, "work") == was);
     screen.click(bin(&screen));
     screen.key(Key::Escape);
-    assert!(screen.app.settings.is_some() && screen.has("Apps put back"));
+    assert!(screen.app.settings.is_some() && screen.has("Apps it arranges"));
     screen.click(bin(&screen));
     screen.press("Forget");
     screen.settle();
     let work = kept(&screen, "work");
-    assert!(work.places.is_empty() && !work.puts && !screen.has("Apps put back"));
+    assert!(work.places.is_empty() && !work.puts && !screen.has("Apps it arranges"));
     // Whatever else was changed since then stays.
     screen.app.kept.scenes[1].volume = 7;
     screen.press("Undo");
@@ -442,7 +442,7 @@ fn everything_new_comes_to_rest_and_can_be_still() {
 #[test]
 fn a_dimming_time_that_is_being_typed_counts_when_another_scene_is_opened() {
     let mut screen = page("night");
-    screen.press("Dim by itself");
+    screen.press("Dim at a set time");
     screen.settle();
     screen.press("21:00");
     screen.select_all();
