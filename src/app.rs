@@ -3,6 +3,7 @@
 use eframe::egui::{self, Color32, Id, Key, Painter, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use popup::{
     look::{self, BLUE, QUIET, ROOM, TEXT, WIDTH, bold, medium, white},
+    menu::{self, Choice},
     motion, notice, paint,
     platform::{self, Event, Window},
 };
@@ -625,6 +626,12 @@ impl App {
 
     fn take_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
+            // The wheel leads to the settings as the menu does, without showing that.
+            let wheel = event == Event::Middle;
+            if wheel && self.settings.is_some() {
+                continue;
+            }
+            let event = if wheel { Event::Opened { menu: true } } else { event };
             match event {
                 Event::Opened { menu } => {
                     self.read_late();
@@ -666,6 +673,9 @@ impl App {
                 }
                 Event::Quit => self.quit(),
                 Event::Middle | Event::Due => {}
+            }
+            if wheel {
+                self.to_settings();
             }
         }
         // Should it not be drawn any more, it still has to go.
@@ -1550,7 +1560,7 @@ impl App {
         }
         let whole = self.whole();
         let extra = self.extra();
-        let all = Rect::from_min_size(Pos2::ZERO, whole + vec2(0.0, extra)).shrink(ROOM);
+        let all = Rect::from_min_size(pos2(menu::across(&ctx, whole.x), 0.0), whole + vec2(0.0, extra)).shrink(ROOM);
         let sheet = notice::beside(&ctx, all, extra);
         let asks = notice::card_at(&ctx, all);
         let (focused, escape, beside) = ctx.input(|i| {

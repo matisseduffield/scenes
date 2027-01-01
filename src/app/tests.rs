@@ -444,7 +444,7 @@ fn a_new_scene_is_named_and_removed() {
 #[test]
 fn starting_with_windows_is_only_pretended() {
     let mut screen = Screen::new(1.0);
-    screen.open(true);
+    screen.settings(Section::General);
     screen.press("Start with Windows");
     assert!(screen.app.along);
     assert!(!platform::starts_with_windows());
@@ -1677,13 +1677,14 @@ fn the_menu_can_be_had_while_the_settings_are_open() {
     screen.write("Games");
     // What was being typed counts.
     screen.open(true);
-    assert!(screen.app.settings.is_none() && screen.has("Quit Scenes") && !screen.has("General"), "{:?}", screen.words());
+    assert!(screen.app.settings.is_none());
+    assert_eq!(screen.words(), ["Settings", "Quit"]);
     assert_eq!(Kept::load(&screen.folder).scenes[0].name, "Games");
     screen.press("Settings");
     assert!(screen.app.settings.is_some() && screen.has("General"));
     screen.key(Key::Escape);
     screen.open(false);
-    assert!(screen.has("Games") && screen.has("Work") && !screen.has("Quit Scenes"));
+    assert!(screen.has("Games") && screen.has("Work") && !screen.has("Quit"));
 }
 
 #[test]
@@ -1705,4 +1706,29 @@ fn the_log_starts_with_this_version() {
     let (version, line) = popup::links::newest(CHANGELOG).expect("CHANGELOG.md has no newest version");
     assert_eq!(version, VERSION, "CHANGELOG.md doesn't have this version yet");
     assert!(line.chars().count() <= 60 && !line.contains(['*', '`', '[', '#']), "{line}");
+}
+
+#[test]
+fn the_wheel_opens_the_settings_wherever_it_was() {
+    // While it's closed, over the popup, over its menu, and over the popup as it's going.
+    for before in 0..4 {
+        let mut s = Screen::new(1.0);
+        if before > 0 {
+            s.open(before == 2);
+        }
+        if before == 3 {
+            s.app.close();
+        }
+        s.tell.send(Event::Middle).unwrap();
+        s.frame(Vec::new());
+        assert!(s.app.settings.is_some(), "{before}");
+        s.tell.send(Event::Shown).unwrap();
+        s.settle();
+        assert!(s.app.settings.is_some() && matches!(s.app.settings.as_ref().unwrap().section, Section::Scene(_)), "{before}");
+        // Once more, and they stay on the page they're on.
+        s.app.settings.as_mut().unwrap().section = Section::About;
+        s.tell.send(Event::Middle).unwrap();
+        s.settle();
+        assert!(s.app.settings.is_some() && !(matches!(s.app.settings.as_ref().unwrap().section, Section::Scene(_))), "{before}");
+    }
 }

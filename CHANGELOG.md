@@ -1,5 +1,10 @@
 # What's new in Scenes
 
+## 0.8.3 · 1 January 2027
+A smaller right-click menu
+- The icon's menu has Settings and Quit. Everything else is in the app itself
+- A middle click on the icon opens the settings
+
 ## 0.8.2 · 1 January 2027
 Clearer words in the settings
 - Arranging windows, dimming and starting by itself have plainer names

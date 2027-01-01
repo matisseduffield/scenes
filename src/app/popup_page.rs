@@ -17,8 +17,7 @@ const NOTE: f32 = 36.0;
 /// As many cards as are in view before they scroll.
 const MANY: usize = 5;
 
-const MARGIN: f32 = 8.0;
-const OPTION: f32 = 40.0;
+const MENU: [Choice; 2] = [Choice::Settings, Choice::Quit];
 
 fn rolled() -> Id {
     Id::unique("cards scroll")
@@ -32,7 +31,7 @@ impl App {
     /// The window's size, with room for the shadow.
     pub(super) fn whole(&self) -> Vec2 {
         let inside = match self.page {
-            Page::Menu => (if notice::offer(&self.updates).is_some() { 5.0 } else { 4.0 }) * OPTION + 2.0 * MARGIN,
+            Page::Menu => return menu::size(&MENU, &self.updates) + Vec2::splat(2.0 * ROOM),
             Page::News => notice::PAGE,
             Page::Main => Self::cards_high(self.in_view()) + self.below(),
         };
@@ -315,39 +314,21 @@ impl App {
         answer
     }
 
+    /// Opens the settings at the scene that's on, or else at the first.
+    pub(super) fn to_settings(&mut self) {
+        let scene = self.now.active.clone().filter(|id| self.kept.scene(id).is_some()).unwrap_or_else(|| self.kept.scenes[0].id.clone());
+        self.open_settings(settings::Section::Scene(scene));
+    }
+
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
-        let offer = notice::offer(&self.updates);
-        let first = offer.iter().map(|words| (0, (Icon::Get, words.as_str(), None)));
-        let rest = [(Icon::Sliders, "Settings", None), (Icon::Plus, "New scene", None), (Icon::Windows, "Start with Windows", Some(self.along)), (Icon::Power, "Quit Scenes", None)];
-        for (at, (what, (icon, words, on))) in first.chain((1..).zip(rest)).enumerate() {
-            let rect = Rect::from_min_size(sheet.min + vec2(MARGIN, MARGIN + at as f32 * OPTION), vec2(WIDTH - 2.0 * MARGIN, OPTION));
-            let answer = press(ui, rect, Id::unique(("choice", what)), words);
-            glow(ui.painter(), rect, 10.0, 18, near(ui.ctx(), &answer));
-            focused(ui.painter(), rect, 10.0, &answer);
-            sign(ui.painter(), rect.left_center() + vec2(23.0, 0.0), Mark::Of(icon), 18.0, ICON);
-            write(ui.painter(), rect.left_center() + vec2(48.0, 0.0), words, bold(14.5), 180.0, TEXT);
-            if let Some(on) = on {
-                toggle(ui, rect.right_center() - vec2(27.0, 0.0), answer.id, on);
+        match menu::draw(ui, sheet, &MENU, &self.updates) {
+            None => {}
+            Some(menu::Pressed::Update) => {
+                self.page = Page::News;
+                platform::left_menu();
             }
-            if answer.clicked() {
-                match what {
-                    0 => {
-                        self.updates.get();
-                        self.page = Page::News;
-                        platform::left_menu();
-                    }
-                    1 => {
-                        let scene = self.now.active.clone().filter(|id| self.kept.scene(id).is_some()).unwrap_or_else(|| self.kept.scenes[0].id.clone());
-                        self.open_settings(settings::Section::Scene(scene));
-                    }
-                    2 => {
-                        self.open_settings(settings::Section::Scene(self.kept.scenes[0].id.clone()));
-                        self.new_scene();
-                    }
-                    3 => self.flip_along(),
-                    _ => self.quit(),
-                }
-            }
+            Some(menu::Pressed::Of(Choice::Quit)) => self.quit(),
+            Some(menu::Pressed::Of(_)) => self.to_settings(),
         }
     }
 }

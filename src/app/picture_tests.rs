@@ -209,9 +209,11 @@ fn own_pictures_go_along_in_a_file() {
 }
 
 #[test]
-fn a_new_scene_is_a_click_away_from_the_menu() {
+fn a_new_scene_is_two_clicks_away_from_the_menu() {
     let mut screen = Screen::new(1.0);
     screen.open(true);
+    screen.press("Settings");
+    screen.wait(0.5);
     screen.press("New scene");
     screen.wait(0.5);
     screen.write("Film");
