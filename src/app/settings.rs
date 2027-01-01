@@ -1477,45 +1477,36 @@ impl App {
 
     fn about(&mut self, ui: &egui::Ui, room: Rect) {
         let painter = ui.painter();
-        let middle = pos2(room.center().x, 104.0);
-        own_logo(painter, middle, 88.0);
-        write_mid(painter, middle + vec2(0.0, 72.0), NAME, bold(22.0), 200.0, TEXT);
+        let (buttons, spot, less) = popup::links::places(notice::has_card(&self.updates));
+        let middle = pos2(room.center().x, 98.0 + less * 0.375);
+        own_logo(painter, middle, 72.0);
+        write_mid(painter, middle + vec2(0.0, 55.0), NAME, bold(22.0), 200.0, TEXT);
         let version = format!("Version {VERSION}{}", if self.real() { "" } else { ", demo" });
-        write_mid(painter, middle + vec2(0.0, 96.0), &version, medium(13.0), 200.0, QUIET);
-        let (top, wide) = (middle.y + 130.0, 148.0);
+        write_mid(painter, middle + vec2(0.0, 77.0), &version, medium(13.0), 200.0, QUIET);
+        let mut pressed = popup::links::row(ui, middle + vec2(0.0, buttons), NAME, VERSION);
+        let (top, wide) = (middle.y + spot, 148.0);
         let left = room.center().x - (3.0 * wide + 20.0) / 2.0;
         let place = |down: f32, high: f32| Rect::from_min_size(pos2(left, top + down), vec2(3.0 * wide + 20.0, high));
-        // The card for a new version takes the place of the tiles.
         if notice::has_card(&self.updates) {
             notice::card(ui, place(0.0, 104.0), &self.updates, NAME);
         } else {
-            let (scenes, screens) = (self.kept.scenes.len(), self.here.as_ref().map_or(1, |(_, connected)| *connected));
-            let on = self.now.active.as_ref().and_then(|id| self.kept.scene(id)).map_or_else(|| "None".to_owned(), |scene| scene.name.clone());
-            let tiles = [
-                (Some(Icon::Copy), scenes.to_string(), if scenes == 1 { "Scene" } else { "Scenes" }),
-                (Some(Icon::Play), on, "On now"),
-                (None, screens.to_string(), if screens == 1 { "Screen" } else { "Screens" }),
-            ];
-            for (at, (icon, first, then)) in tiles.into_iter().enumerate() {
-                let rect = Rect::from_min_size(pos2(left + at as f32 * (wide + 10.0), top), vec2(wide, 104.0));
-                card(painter, rect);
-                match icon {
-                    Some(icon) => sign(painter, rect.min + vec2(27.0, 27.0), Mark::Of(icon), 18.0, ICON),
-                    None => output_mark(painter, rect.min + vec2(27.0, 27.0), Plays::Monitor),
-                }
-                write(painter, rect.min + vec2(14.0, 62.0), &first, bold(17.0), wide - 28.0, TEXT);
-                write(painter, rect.min + vec2(14.0, 83.0), then, medium(12.5), wide - 20.0, QUIET);
-            }
+            pressed = pressed.or(popup::links::news(ui, place(0.0, popup::links::NEWS), NAME, CHANGELOG));
         }
         // The Store brings new versions, so there's no switch for them then.
         let switch = if notice::from_store() { 0.0 } else { notice::SWITCHES + 10.0 };
         if switch > 0.0 {
-            notice::switches(ui, place(114.0, notice::SWITCHES), &self.updates, "While it’s closed");
+            notice::switches(ui, place(114.0 - less, notice::SWITCHES), &self.updates, "While it’s closed");
         }
-        let rect = place(114.0 + switch, LINE);
+        let rect = place(114.0 - less + switch, LINE);
         card(painter, rect);
         if line(ui, rect, Icon::Folder, "Files", End::More, false).clicked() {
             platform::show_folder(&self.folder);
+        }
+        if let Some(address) = pressed {
+            // A test presses them too.
+            if !cfg!(test) {
+                popup::platform::open_page(&address);
+            }
         }
     }
 }

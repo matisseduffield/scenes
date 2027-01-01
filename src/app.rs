@@ -60,6 +60,8 @@ mod monkey_tests;
 use parts::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What each version brought. The newest is on the About page.
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 /// How long an app has to be closed until a scene that came with it goes.
 const CLOSED: Duration = Duration::from_secs(8);
 /// How often a file that couldn't be read is tried again.

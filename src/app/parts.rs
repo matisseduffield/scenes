@@ -464,11 +464,16 @@ pub enum End {
 
 /// One line of a card, with a drawing in front. `below` if there's one above it on the same card.
 pub fn line(ui: &egui::Ui, rect: Rect, icon: Icon, words: &str, end: End, below: bool) -> Response {
-    line_with(ui, rect, Id::unique(("line", words)), &|painter, middle| sign(painter, middle, Mark::Of(icon), 18.0, ICON), words, end, below)
+    line_at(ui, rect, Id::unique(("line", words)), (23.0, 41.0), &|painter, middle| sign(painter, middle, Mark::Of(icon), 16.0, ICON), words, end, below)
 }
 
-/// The same, with something else in front.
+/// The same, with something else in front, which may be wider.
 pub fn line_with(ui: &egui::Ui, rect: Rect, id: Id, mark: &dyn Fn(&Painter, Pos2), words: &str, end: End, below: bool) -> Response {
+    line_at(ui, rect, id, (26.0, 51.0), mark, words, end, below)
+}
+
+#[allow(clippy::too_many_arguments, reason = "the two above are what's used")]
+fn line_at(ui: &egui::Ui, rect: Rect, id: Id, at: (f32, f32), mark: &dyn Fn(&Painter, Pos2), words: &str, end: End, below: bool) -> Response {
     let answer = press(ui, rect, id, words);
     let (ctx, painter) = (ui.ctx(), ui.painter());
     if below {
@@ -477,8 +482,8 @@ pub fn line_with(ui: &egui::Ui, rect: Rect, id: Id, mark: &dyn Fn(&Painter, Pos2
     let lit = near(ctx, &answer);
     glow(painter, rect.shrink(4.0), 9.0, 12, lit);
     focused(painter, rect.shrink(4.0), 9.0, &answer);
-    mark(painter, rect.left_center() + vec2(26.0, 0.0));
-    write(painter, rect.left_center() + vec2(51.0, 0.0), words, medium(14.0), rect.width() * 0.6, TEXT);
+    mark(painter, rect.left_center() + vec2(at.0, 0.0));
+    write(painter, rect.left_center() + vec2(at.1, 0.0), words, medium(14.0), rect.width() * 0.6, TEXT);
     let right = rect.right_center() - vec2(13.0, 0.0);
     match end {
         End::More => draw(painter, right - vec2(5.0, 0.0), Icon::Right, 14.0, 1.6, QUIET.lerp_to_gamma(TEXT, lit)),
