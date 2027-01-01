@@ -1,0 +1,72 @@
+# What's new in Scenes
+
+## 0.8.1 · 1 January 2027
+New About page, with links and what's new
+- Buttons to the website, the source code and an address to write to
+- A row that says what the newest version brought
+
+## 0.8.0 · 31 December 2026
+Choose how you want new versions
+- A card asks once: automatically, just tell me, or no. Nothing is looked for before you answer
+- With "Automatically", updates go in while Scenes is closed, never over a game or a film
+- Looks right on Windows 10 too
+- Ready for the Microsoft Store
+
+## 0.7.0 · 31 December 2026
+Settings in small groups, side by side
+- Every option is in view, with nothing behind "Advanced options"
+- One quiet grey for all icons. Scenes and logos keep their colours
+- A name that's too long scrolls by when you point at it
+
+## 0.6.0 · 31 December 2026
+A scene goes back when the app or game closes
+- For a scene you set up before, switch on "Go back when it closes"
+- Steam games can start a scene too
+- The card shows what a scene is waiting for
+
+## 0.5.7 · 31 December 2026
+Fits on small laptop screens, also with many scenes
+
+## 0.5.6 · 30 December 2026
+Bug fixes and improvements
+- Going back also restores the brightness of a second monitor
+
+## 0.5.4 · 30 December 2026
+Far less memory at rest
+- Quit is now only in the icon's right-click menu
+- Bug fixes and improvements
+
+## 0.5.3 · 29 December 2026
+The popup opens right above its icon
+- Emoji are in colour
+
+## 0.5.1 · 29 December 2026
+An easier start
+- New scenes begin with apps you have, and close nothing
+- An empty scene opens its page, so you can choose
+
+## 0.5.0 · 29 December 2026
+Your own picture behind a scene
+- Choose, drop or paste it
+- Three new drawings, and nine colours for every drawing
+- New scene is in the right-click menu too
+- Bug fixes and improvements
+
+## 0.4.2 · 28 December 2026
+Bug fixes and improvements
+- Finds and closes more kinds of apps, also from the Store or in the tray
+- The settings fit on a small or scaled screen
+
+## 0.4.0 · 28 December 2026
+Scenes can end at a time you set
+- Can tell you about new versions. Off until you switch it on
+
+## 0.2.2 · 28 December 2026
+Bug fixes and improvements
+
+## 0.2.1 · 27 December 2026
+The first public version
+- One click sets the sound, the screens and the open apps
+- Go back puts things as they were
+- By itself if you want: at a set time, with keys, or when an app starts
+- How bright each monitor is, dimming at night, and where windows go
