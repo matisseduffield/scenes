@@ -1899,6 +1899,8 @@ impl eframe::App for App {
             return;
         }
         self.take_events();
+        // Everything is only lent once there's something to put in place, and it may be got before that.
+        notice::seek(&self.updates, self.is_free(), self.settings.is_none());
         self.lend();
         notice::tend(&self.updates, NAME, self.lent, self.settings.is_none());
     }
