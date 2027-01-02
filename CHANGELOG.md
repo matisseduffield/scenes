@@ -1,5 +1,11 @@
 # What's new in Scenes
 
+## 0.10.1 · 2 January 2027
+On Linux, new versions can come by themselves
+- Scenes asks once how you'd like them: automatically, just tell you, or never. Nothing goes online before you answer
+- Each one is checked before it's put in place, and the old one comes back if the new one doesn't start
+- On Windows too, "Update automatically" now does what it says. Until now Scenes only told you about a new version
+
 ## 0.10.0 · 2 January 2027
 Pull the popup bigger
 - Drag any edge of the popup to make it bigger. Two clicks on the edge bring it back

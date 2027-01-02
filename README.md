@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[<img src="docs/get-windows.webp" width="276" alt="Download for Windows 10 and 11">](https://github.com/matisseduffield/scenes/releases/latest/download/Scenes.exe)[<img src="docs/get-linux.webp" width="276" alt="Get it for Linux. New">](https://github.com/matisseduffield/scenes/releases/tag/linux-v0.10.0)
+[<img src="docs/get-windows.webp" width="276" alt="Download for Windows 10 and 11">](https://github.com/matisseduffield/scenes/releases/latest/download/Scenes.exe)[<img src="docs/get-linux.webp" width="276" alt="Get it for Linux. New">](https://github.com/matisseduffield/scenes/releases/tag/linux-v0.10.1)
 
 </div>
 
@@ -25,10 +25,10 @@ One click sets the sound, the screens and the open apps for what you do next. **
 | | File | Works on |
 |---|---|---|
 | **Windows** | [Scenes.exe](https://github.com/matisseduffield/scenes/releases/latest/download/Scenes.exe) | Windows 10 and 11. One file, nothing to install |
-| **Linux** | [Scenes-0.10.0.deb](https://github.com/matisseduffield/scenes/releases/download/linux-v0.10.0/Scenes-0.10.0.deb) | Ubuntu 22.04, Mint 21, Debian 12 and newer, on a 64-bit PC |
-| | [Scenes-0.10.0-linux.tar.gz](https://github.com/matisseduffield/scenes/releases/download/linux-v0.10.0/Scenes-0.10.0-linux.tar.gz) | Other Linux, 64-bit. Unpack it and start `scenes` |
+| **Linux** | [Scenes-0.10.1.deb](https://github.com/matisseduffield/scenes/releases/download/linux-v0.10.1/Scenes-0.10.1.deb) | Ubuntu 22.04, Mint 21, Debian 12 and newer, on a 64-bit PC |
+| | [Scenes-0.10.1-linux.tar.gz](https://github.com/matisseduffield/scenes/releases/download/linux-v0.10.1/Scenes-0.10.1-linux.tar.gz) | Other Linux, 64-bit. Unpack it and start `scenes` |
 
-**Linux is new.** It was tried on virtual desktops, but not on a real Linux PC yet. Windows go back to their places on X11, not on Wayland. [More about it](https://github.com/matisseduffield/scenes/releases/tag/linux-v0.10.0)
+**Linux is new.** It was tried on virtual desktops, but not on a real Linux PC yet. Windows go back to their places on X11, not on Wayland. [More about it](https://github.com/matisseduffield/scenes/releases/tag/linux-v0.10.1)
 
 On Windows, [Kit](https://github.com/matisseduffield/kit) gets all the apps in one go and keeps them new.
 
