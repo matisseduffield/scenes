@@ -21,7 +21,7 @@ use scenes::{
     logos,
     pretend::Pretend,
     scene::{self, Back, Kept, Keys, Look, Now, Scene, Screens, Speaker},
-    scenery,
+    scenery, signed_in,
     switch::{self, Outcome, Step},
     system::{Output, System},
     watch::{Watched, Watcher, Word},
@@ -38,6 +38,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+mod beginning_tests;
 #[cfg(test)]
 mod ending_tests;
 #[cfg(test)]
@@ -65,6 +67,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 /// How long an app has to be closed until a scene that came with it goes.
 const CLOSED: Duration = Duration::from_secs(8);
+/// How long Windows gets to bring up sound, screens and whatever else starts along, before a scene comes on top of that.
+const SETTLED: Duration = Duration::from_secs(8);
 /// How often a file that couldn't be read is tried again.
 const FREE: Duration = Duration::from_secs(3);
 pub const SETTINGS: Vec2 = vec2(860.0, 580.0);
@@ -170,6 +174,8 @@ enum Found {
     Over(i64),
     /// These were closed, and a scene goes with them.
     Closed(Vec<scene::App>, i64),
+    /// Windows has started, and had its time to settle.
+    Begun,
     /// Files that couldn't be read at the start may be free by now.
     Free,
     Saved(Result<(), String>),
@@ -263,8 +269,10 @@ impl Gone {
                 dusk.except.extend(was.except.into_iter().filter(|id| find(&self.left, id).is_none()));
             }
         }
+        let first = scenes.iter().find(|s| s.begins).map(|s| s.id.clone());
         for (at, was) in self.was.iter().enumerate().filter(|(_, was)| find(&self.left, &was.id).is_none()) {
-            scenes.insert(at.min(scenes.len()), was.clone());
+            // Another one may begin with Windows by now, and then that's the one.
+            scenes.insert(at.min(scenes.len()), Scene { begins: was.begins && first.is_none(), ..was.clone() });
         }
         scenes
     }
@@ -320,6 +328,8 @@ pub struct App {
     slowly: bool,
     /// A scene that wanted to come by itself during a switch, until that's done.
     waiting: Option<(String, Option<i64>)>,
+    /// Windows has just started, and the scene for that hasn't come yet. Any other one that comes before it is instead of it.
+    begins: bool,
     /// Why the scene comes that comes now, if it does so by itself.
     by: Option<By>,
     /// The scene that has begun to dim, until someone has seen it.
@@ -516,6 +526,10 @@ impl App {
             app.cue(Cue::Open);
         }
         app.listen();
+        // It's written down either way, so that no later start is taken for the one with Windows.
+        if !demo && signed_in::first_start() && quietly {
+            app.begin_in(SETTLED);
+        }
         app
     }
 
@@ -550,6 +564,7 @@ impl App {
             turn: Arc::default(),
             slowly: false,
             waiting: None,
+            begins: false,
             by: None,
             dims: None,
             keyed: Vec::new(),
@@ -719,6 +734,7 @@ impl App {
                 Found::Came(id, when) => self.came(&id, when),
                 Found::Over(now) => self.ended(now),
                 Found::Closed(apps, now) => self.closed(&apps, now),
+                Found::Begun => self.begin(),
                 Found::Free => {
                     self.read_late();
                 }
@@ -924,6 +940,37 @@ impl App {
             self.keep_now();
             self.watch();
         }
+    }
+
+    fn begin_in(&mut self, long: Duration) {
+        self.begins = true;
+        self.ask(move |_, tell| {
+            std::thread::sleep(long);
+            tell(Found::Begun);
+        });
+    }
+
+    /// Windows has started. The scene for that comes also if it was on before: its apps aren't open any more.
+    fn begin(&mut self) {
+        if !self.begins {
+            return;
+        }
+        if self.run.is_some() || self.lent {
+            return self.begin_in(Duration::from_secs(1));
+        }
+        self.read_late();
+        self.begins = false;
+        let Some(id) = self.kept.first().map(|scene| scene.id.clone()) else { return };
+        // One that's on until a time which hasn't come yet stays until then.
+        if let Some(timed) = self.now.timed.as_ref().filter(|timed| timed.with.is_none() && timed.until.is_some() && !timed.over(self.source.system().clock().whole())) {
+            if self.now.active.as_ref() != Some(&id) {
+                return;
+            }
+            self.by = Some(By::Time(timed.since));
+        }
+        self.slowly = true;
+        self.quietly_to(&id, if self.kept.ask { Closing::AskAfter } else { Closing::Yes });
+        (self.slowly, self.by) = (false, None);
     }
 
     /// The scene that's on may be over. While something else is going on that waits, as it's said again after that.
@@ -1157,6 +1204,9 @@ impl App {
         if self.run.is_some() || self.lent || self.read_late() {
             return;
         }
+        if !matches!(job, Job::Over(..)) {
+            self.begins = false;
+        }
         let id = match &job {
             Job::Scene(scene, _) => Some(scene.id.clone()),
             Job::Back(back) => back.scene.clone().or_else(|| self.now.active.clone()),
@@ -1359,7 +1409,7 @@ impl App {
     /// nor while something's asked, typed or chosen that would be lost.
     fn is_free(&self) -> bool {
         let coming = self.ours.as_ref().is_some_and(|(apps, when)| !apps.is_empty() && when.elapsed() < Duration::from_secs(60));
-        let asks = self.question.is_some() || !self.still.is_empty() || self.waiting.is_some() || self.toast.as_ref().is_some_and(|toast| toast.undo.is_some());
+        let asks = self.question.is_some() || !self.still.is_empty() || self.waiting.is_some() || self.begins || self.toast.as_ref().is_some_and(|toast| toast.undo.is_some());
         self.run.is_none() && !coming && !asks && !self.settings.as_ref().is_some_and(settings::Settings::in_use)
     }
 

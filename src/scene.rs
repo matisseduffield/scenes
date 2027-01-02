@@ -236,6 +236,9 @@ pub struct Scene {
     /// And goes again once that's closed.
     #[serde(default)]
     pub leaves: bool,
+    /// It comes once Windows has started. Only one does, and if more say so it's the first of them.
+    #[serde(default)]
+    pub begins: bool,
 }
 
 impl Scene {
@@ -264,6 +267,7 @@ impl Scene {
             at: None,
             starts: None,
             leaves: false,
+            begins: false,
         }
     }
 
@@ -516,6 +520,16 @@ impl Kept {
         self.scenes.iter().find(|scene| scene.id == id)
     }
 
+    /// The one that comes once Windows has started.
+    pub fn first(&self) -> Option<&Scene> {
+        self.scenes.iter().find(|scene| scene.begins)
+    }
+
+    /// This one and no other, or none at all.
+    pub fn begin_with(&mut self, id: Option<&str>) {
+        self.scenes.iter_mut().for_each(|scene| scene.begins = id == Some(&scene.id));
+    }
+
     fn free_id(&self) -> String {
         (1..).map(|n| format!("scene-{n}")).find(|id| self.scene(id).is_none()).expect("there's always a next number")
     }
@@ -527,7 +541,7 @@ impl Kept {
         let start: String = copy.name.chars().take(LONGEST - 3).collect();
         copy.name = (2..).map(|n| format!("{} {n}", start.trim_end())).find(|name| self.scenes.iter().all(|s| s.name != *name)).expect("as above");
         copy.id = self.free_id();
-        (copy.keys, copy.at, copy.starts, copy.leaves, copy.dusk) = (None, None, None, false, None);
+        (copy.keys, copy.at, copy.starts, copy.leaves, copy.begins, copy.dusk) = (None, None, None, false, false, None);
         let id = copy.id.clone();
         self.scenes.insert(at + 1, copy);
         Some(id)

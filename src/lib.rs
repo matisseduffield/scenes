@@ -17,6 +17,7 @@ pub mod places;
 /// Stands in for Windows, for tests and `--demo`. It touches nothing.
 pub mod pretend;
 pub mod scene;
+pub mod signed_in;
 pub mod steam;
 pub mod switch;
 pub mod system;

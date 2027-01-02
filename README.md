@@ -5,7 +5,7 @@
 
 - **One click** sets the sound, the screens and the open apps.
 - **Go back** puts things as they were.
-- **By itself,** if you want: at a set time, and back again at another if you like, with keys, or when an app or a Steam game starts. It goes back once you close that.
+- **By itself,** if you want: at a set time, and back again at another if you like, with keys, when Windows starts, or when an app or a Steam game does. It goes back once you close that app or game.
 - **Screens too:** how bright each monitor is, dimming at night, and where windows go.
 - **Your own look:** a photo of yours or a drawing behind each scene.
 

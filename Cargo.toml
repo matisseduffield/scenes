@@ -3,7 +3,7 @@ members = [".", "pictures", "popup", "renew"]
 
 [package]
 name = "scenes"
-version = "0.8.3"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Sound, screens and apps for Play, Work and Night in one click"
@@ -26,7 +26,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
 ] }
 windows-sys = { version = "0.61", features = [
-  "Win32_Foundation", "Win32_Devices_Display", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+  "Win32_Foundation", "Win32_Devices_Display", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

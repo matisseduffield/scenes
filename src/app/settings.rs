@@ -489,7 +489,7 @@ impl App {
         }
         let down = roll(ui, rolled(), &mut settings.scroll, body, long, 48.0);
         let room = Rect::from_min_max(pos2(body.left() + EDGE, body.top() - down), pos2(body.right() - EDGE, body.bottom()));
-        let now = inside(self, ui, room) - room.top() + 14.0;
+        let now = inside(self, ui, room) - room.top() + 13.0;
         if (now - long).abs() > 0.01 {
             ui.data_mut(|d| d.insert_temp(id, now));
             ui.request_repaint();
@@ -522,6 +522,7 @@ impl App {
         panes.right("Starts by itself", |rows| {
             self.clock_rows(rows, scene);
             self.starts_rows(rows, scene);
+            self.begins_row(rows, scene);
         });
         panes.bottom()
     }
@@ -935,6 +936,27 @@ impl App {
                 self.change(&scene.id, |s| s.leaves = leaves);
             }
         });
+    }
+
+    /// Only one scene can, so switching it on here takes it from another one.
+    fn begins_row(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
+        // It can't come if Scenes isn't there.
+        let first = self.kept.first().filter(|_| self.along);
+        let mut on = first.is_some_and(|first| first.id == scene.id);
+        let instead = first.filter(|_| !on).map(|first| format!("Instead of {}", first.name));
+        if !rows.switch(Of(Icon::Windows), "When Windows starts", &mut on) {
+            return;
+        }
+        self.kept.begin_with(on.then_some(&scene.id));
+        self.keep();
+        if let Some(words) = instead {
+            self.toast = Some(Toast::good(words));
+        } else if on && !self.along {
+            self.flip_along();
+            if self.along {
+                self.toast = Some(Toast::good("Scenes starts with Windows now"));
+            }
+        }
     }
 
     fn keys_row(&mut self, rows: &mut Rows<'_>, scene: &Scene) {
@@ -1499,7 +1521,7 @@ impl App {
         }
         let rect = place(114.0 - less + switch, LINE);
         card(painter, rect);
-        if line(ui, rect, Icon::Folder, "Show its files", End::More, false).clicked() {
+        if line(ui, rect, Icon::Folder, "Show its files", End::More, false).clicked() && !cfg!(test) {
             platform::show_folder(&self.folder);
         }
         if let Some(address) = pressed {

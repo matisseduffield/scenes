@@ -1,5 +1,10 @@
 # What's new in Scenes
 
+## 0.9.0 · 2 January 2027
+A scene can come when Windows starts
+- Switch it on under "Starts by itself" on the scene you want. Only one scene can have it
+- A scene that's on until a set time stays on until then
+
 ## 0.8.3 · 1 January 2027
 A smaller right-click menu
 - The icon's menu has Settings and Quit. Everything else is in the app itself
