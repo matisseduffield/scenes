@@ -104,7 +104,7 @@ fn target(outputs: &[Output], which: Speaker, chosen: Option<&str>) -> Result<So
     match could_be(outputs, which, chosen)[..] {
         [] => Err(if headset { "No headset found" } else { "No speakers found" }),
         // They're either all off or none is.
-        [one, ..] if one.off => Err(if headset { "Headset is off in Windows" } else { "Speakers are off in Windows" }),
+        [one, ..] if one.off => Err(if headset { popup::here("Headset is off in Windows", "Headset is off") } else { popup::here("Speakers are off in Windows", "Speakers are off") }),
         [one] => {
             // Sonar has an output of its own for calls.
             let calls = outputs.iter().find(|o| one.kind == Kind::Gaming && o.kind == Kind::Chat && !o.off).unwrap_or(one);
@@ -242,7 +242,7 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
                 change_sound(system, &to, scene.volume, &mut out);
                 // Someone did that, so it stays, as one that's off does.
                 if scene.volume > 0 && system.muted(&to.main) {
-                    out.skipped.push(if scene.speaker == Speaker::Headset { "Headset is muted in Windows" } else { "Speakers are muted in Windows" }.into());
+                    out.skipped.push(if scene.speaker == Speaker::Headset { popup::here("Headset is muted in Windows", "Headset is muted") } else { popup::here("Speakers are muted in Windows", "Speakers are muted") }.into());
                 }
             }
             Err(why) => out.skipped.push(why.into()),
@@ -256,11 +256,11 @@ pub fn to_scene(system: &mut dyn System, scene: &Scene, kept: &Kept, closing: bo
         say(Step::Sound);
         match system.mics().iter().find(|m| m.id == *mic) {
             None => out.skipped.push("No microphone found".into()),
-            Some(m) if m.off => out.skipped.push("Microphone is off in Windows".into()),
+            Some(m) if m.off => out.skipped.push(popup::here("Microphone is off in Windows", "Microphone is off").into()),
             Some(_) => {
                 let to = Sound { main: mic.clone(), calls: mic.clone() };
                 if system.mic().as_ref() != Some(&to) && system.set_mic(&to).is_err() {
-                    out.skipped.push("Windows kept the old microphone".into());
+                    out.skipped.push(popup::here("Windows kept the old microphone", "The microphone didn’t change").into());
                 }
             }
         }
@@ -335,7 +335,7 @@ fn change_sound(system: &mut dyn System, to: &Sound, volume: u8, out: &mut Outco
     let loud = system.set_volume(&to.main, volume);
     // Calls stay where they are if the sound is there already.
     if !there && system.set_sound(to).is_err() {
-        out.skipped.push("Windows kept the old sound output".into());
+        out.skipped.push(popup::here("Windows kept the old sound output", "The sound output didn’t change").into());
     } else if loud.is_err() {
         out.skipped.push("The volume didn’t change".into());
     }

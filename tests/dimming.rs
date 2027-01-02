@@ -617,6 +617,7 @@ fn the_day_comes_back_after_more_than_a_week_switched_off() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+#[cfg(windows)]
 #[test]
 fn the_night_is_known_even_if_its_file_is_busy_for_a_moment() {
     use std::os::windows::fs::OpenOptionsExt;

@@ -483,6 +483,7 @@ fn on_a_low_screen_all_of_the_settings_are_smaller() {
     assert_eq!(s.ctx.pixels_per_point(), 2.0);
 }
 
+#[cfg(windows)]
 /// A backup may hold them for longer than anyone waits at the start.
 #[test]
 fn files_that_were_held_at_the_start_come_back_and_are_never_written_over() {
@@ -516,6 +517,7 @@ fn files_that_were_held_at_the_start_come_back_and_are_never_written_over() {
     assert_eq!(Kept::load(&s.folder).loud, 30);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_change_made_while_the_file_was_held_gives_way_to_what_is_in_it() {
     use std::os::windows::fs::OpenOptionsExt;
@@ -1104,7 +1106,10 @@ fn the_demo_goes_by_its_own_name() {
 
 /// The real saved scenes, and whether it starts with Windows. It only reads.
 fn real_things() -> (Vec<Option<Vec<u8>>>, bool) {
+    #[cfg(windows)]
     let folder = PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("Scenes");
+    #[cfg(not(windows))]
+    let folder = popup::around::data().join("Scenes");
     ([Kept::file(&folder), Now::file(&folder)].map(|file| std::fs::read(file).ok()).to_vec(), platform::starts_with_windows())
 }
 

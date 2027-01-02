@@ -500,7 +500,14 @@ fn a_file_of_scenes_is_all_right_or_not_taken() {
     assert_eq!(Kept::import(loud.as_bytes()).unwrap()[0].volume, 100);
 }
 
+/// Nobody can keep a file from others like that on Linux.
+#[cfg(not(windows))]
+fn busy(_: PathBuf) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(|| {})
+}
+
 /// Holds a file so that nobody else may even read it, as a virus scanner does, and lets go after a moment.
+#[cfg(windows)]
 fn busy(file: PathBuf) -> std::thread::JoinHandle<()> {
     use std::os::windows::fs::OpenOptionsExt;
     let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap();
@@ -737,6 +744,7 @@ fn an_output_that_is_muted_is_said() {
     assert_eq!(go(&mut pc, &kept, "work").0.skipped, Vec::<String>::new());
 }
 
+#[cfg(windows)]
 /// A backup may hold it for longer than anyone waits at the start.
 #[test]
 fn a_file_that_could_not_be_read_is_not_written_over() {

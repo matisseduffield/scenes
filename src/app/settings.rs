@@ -944,7 +944,7 @@ impl App {
         let first = self.kept.first().filter(|_| self.along);
         let mut on = first.is_some_and(|first| first.id == scene.id);
         let instead = first.filter(|_| !on).map(|first| format!("Instead of {}", first.name));
-        if !rows.switch(Of(Icon::Windows), "When Windows starts", &mut on) {
+        if !rows.switch(Of(popup::here(Icon::Windows, Icon::Power)), popup::here("When Windows starts", "When I sign in"), &mut on) {
             return;
         }
         self.kept.begin_with(on.then_some(&scene.id));
@@ -954,7 +954,7 @@ impl App {
         } else if on && !self.along {
             self.flip_along();
             if self.along {
-                self.toast = Some(Toast::good("Scenes starts with Windows now"));
+                self.toast = Some(Toast::good(popup::here("Scenes starts with Windows now", "Scenes starts along now")));
             }
         }
     }
@@ -1309,7 +1309,7 @@ impl App {
             }
         });
         panes.left("Scenes", |rows| {
-            if rows.switch(Of(Icon::Windows), "Start with Windows", &mut self.along.clone()) {
+            if rows.switch(Of(popup::here(Icon::Windows, Icon::Power)), popup::here("Start with Windows", "Start when I sign in"), &mut self.along.clone()) {
                 self.flip_along();
             }
             if rows.switch(Of(Icon::Eye), "Details on cards", &mut self.kept.details) {

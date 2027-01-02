@@ -66,6 +66,11 @@ fn field(until: bool) -> Id {
     Id::unique(("dusk box", until))
 }
 
+/// On Wayland no program is told where the windows of others are, and none can move them.
+fn sees_windows() -> bool {
+    !cfg!(target_os = "linux") || cfg!(test) || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty())
+}
+
 fn saved(scene: &str) -> Id {
     Id::unique(("places", scene))
 }
@@ -216,7 +221,9 @@ impl App {
         if self.kept.scenes.len() > 1 {
             panes.left("", |rows| self.copy_row(rows, scene));
         }
-        panes.left("Windows", |rows| self.windows_rows(rows, scene));
+        if sees_windows() {
+            panes.left("Windows", |rows| self.windows_rows(rows, scene));
+        }
         panes.right("Dimming", |rows| {
             let can = scene.bright.is_some() || all.iter().any(|m| m.can != Can::Never);
             if rows.switch(Of(Icon::Sun), "Brightness", &mut scene.bright.is_some()) {
