@@ -11,7 +11,8 @@ use egui_winit::{
     accesskit_winit,
     winit::{
         application::ApplicationHandler,
-        event::{StartCause, WindowEvent},
+        dpi::PhysicalPosition,
+        event::{DeviceId, StartCause, WindowEvent},
         event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
         raw_window_handle::{HasWindowHandle, RawWindowHandle},
         window::{Window, WindowId},
@@ -25,7 +26,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{Foundation::HWND, Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute}, Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow}, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
+use windows_sys::Win32::{Foundation::{HWND, POINT, RECT}, Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute}, Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
 
 /// How long the graphics card is kept after the window went away. Whoever comes back within that doesn't wait for it.
 const KEEP: Duration = Duration::from_secs(20);
@@ -137,6 +138,14 @@ pub fn window_of(look: ViewportBuilder, make: impl FnOnce(&eframe::CreationConte
     runner.wrong.map_or(Ok(()), Err)
 }
 
+/// Where the pointer is in the window, if it's over it.
+fn pointer() -> Option<PhysicalPosition<f64>> {
+    let window = window() as HWND;
+    let (mut at, mut size) = (POINT { x: 0, y: 0 }, RECT { left: 0, top: 0, right: 0, bottom: 0 });
+    let known = unsafe { GetCursorPos(&mut at) != 0 && ScreenToClient(window, &mut at) != 0 && GetClientRect(window, &mut size) != 0 };
+    (known && (0..size.right).contains(&at.x) && (0..size.bottom).contains(&at.y)).then(|| PhysicalPosition::new(at.x.into(), at.y.into()))
+}
+
 /// The pictures in the program's own file, sharp in every size.
 fn dress(window: HWND) {
     for (which, wide, high) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
@@ -208,6 +217,17 @@ impl App {
             fell: 0,
             over: false,
         })
+    }
+
+    /// Someone may be pulling the popup to another size. The window changes together with the picture that's about to be drawn, and the
+    /// pointer is somewhere else in it from then on, without having moved.
+    fn pulled(&mut self) {
+        if self.seen()
+            && crate::pull::before(&self.ctx)
+            && let Some(position) = pointer()
+        {
+            let _ = self.input.on_window_event(&self.window, &WindowEvent::CursorMoved { device_id: DeviceId::dummy(), position });
+        }
     }
 
     /// Whether anyone can see it. Off to the side, where it waits after a start, nobody does.
@@ -362,7 +382,7 @@ impl Runner {
         let Some(app) = &mut self.app else { return };
         if app.window.is_minimized() == Some(true) {
             app.think(it);
-        } else if let Err(why) = app.draw(it, app.seen()) {
+        } else if let Err(why) = { app.pulled(); app.draw(it, app.seen()) } {
             self.wrong = Some(why);
             return it.exit();
         }

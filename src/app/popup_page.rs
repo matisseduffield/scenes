@@ -1,18 +1,23 @@
 //! The popup: a picture card for each scene, and the menu behind a right-click.
 
 use super::*;
+use popup::pull::Limits;
 
 const PAD: f32 = 11.0;
 const GAP: f32 = 9.0;
 const CARD_HIGH: f32 = 92.0;
-pub(super) const WHOLE_CARD: Vec2 = vec2(WIDTH - 2.0 * PAD, CARD_HIGH);
+/// As high as a card gets in a popup that's pulled higher than all of them need.
+const CARD_TALL: f32 = 132.0;
+/// How wide a card is at least, by which there are two beside each other in a popup that's pulled wider.
+const CARD_WIDE: f32 = 214.0;
+pub(super) const WIDEST: f32 = 600.0;
 /// How big an app's logo is on a card.
 pub(super) const LOGO: f32 = 20.0;
 const CORNER: f32 = 13.0;
 /// From a card's side to what's on it.
 const IN: f32 = 16.0;
-/// The middle of what's at the bottom of a card.
-const FOOT: f32 = 66.0;
+/// From a card's lower edge to the middle of what's at the bottom of it.
+const FOOT: f32 = CARD_HIGH - 66.0;
 const NOTE: f32 = 36.0;
 /// As many cards as are in view before they scroll.
 const MANY: usize = 5;
@@ -24,8 +29,57 @@ fn rolled() -> Id {
 }
 
 impl App {
-    fn cards_high(many: usize) -> f32 {
-        many as f32 * (CARD_HIGH + GAP) - GAP
+    fn cards_high(lines: usize, card: f32) -> f32 {
+        lines as f32 * (card + GAP) - GAP
+    }
+
+    /// Whether what's there now goes by the size someone pulled the popup to.
+    pub(super) fn is_pulled(&self) -> bool {
+        self.page == Page::Main && self.settings.is_none()
+    }
+
+    /// What the popup can be pulled to, unless something's being asked or is on its way.
+    pub(super) fn limits(&self) -> Option<Limits> {
+        if !self.is_pulled() || self.leaving.is_some() || self.question.is_some() {
+            return None;
+        }
+        let wide = if self.kept.scenes.len() > 1 { WIDEST } else { 440.0 };
+        Some(Limits { least: vec2(WIDTH, self.itself()), most: vec2(wide, self.most()) })
+    }
+
+    /// How many cards are beside each other.
+    fn across(&self) -> usize {
+        (((pull::wide() - 2.0 * PAD + GAP) / (CARD_WIDE + GAP)) as usize).clamp(1, self.kept.scenes.len().max(1))
+    }
+
+    fn lines(&self) -> usize {
+        self.kept.scenes.len().div_ceil(self.across())
+    }
+
+    /// How high the popup is by itself, and the most that there's something to see in.
+    fn itself(&self) -> f32 {
+        Self::cards_high(self.in_view(), CARD_HIGH) + self.below()
+    }
+
+    fn most(&self) -> f32 {
+        Self::cards_high(self.lines(), CARD_TALL) + self.below()
+    }
+
+    /// How high each card is. First there's room for all of them, and then for more of each.
+    fn card_high(&self) -> f32 {
+        let room = pull::high(self.itself(), self.most()) - self.below();
+        ((room + GAP) / self.lines().max(1) as f32 - GAP).clamp(CARD_HIGH, CARD_TALL)
+    }
+
+    /// The size that the pictures on the cards are made for. Not for every size on the way while the popup is pulled.
+    pub(super) fn card_made(&self) -> Vec2 {
+        let (across, high) = (self.across() as f32, self.card_high());
+        let wide = (pull::wide() - 2.0 * PAD - (across - 1.0) * GAP) / across;
+        Self::made(vec2(wide, high))
+    }
+
+    fn made(card: Vec2) -> Vec2 {
+        if pull::wide() == WIDTH && card.y == CARD_HIGH { card } else { vec2((card.x / 60.0).ceil() * 60.0, (card.y / 20.0).ceil() * 20.0) }
     }
 
     /// The window's size, with room for the shadow.
@@ -33,9 +87,9 @@ impl App {
         let inside = match self.page {
             Page::Menu => return menu::size(&MENU, &self.updates) + Vec2::splat(2.0 * ROOM),
             Page::News => notice::PAGE,
-            Page::Main => Self::cards_high(self.in_view()) + self.below(),
+            Page::Main => pull::high(self.itself(), self.most()),
         };
-        vec2(WIDTH, inside) + Vec2::splat(2.0 * ROOM)
+        vec2(pull::wide(), inside) + Vec2::splat(2.0 * ROOM)
     }
 
     /// What's under the cards, with the edge around all of it.
@@ -43,12 +97,12 @@ impl App {
         (if self.adrift() { NOTE + GAP } else { 0.0 }) + self.skipped.iter().map(|words| self.note(words).1 + GAP).sum::<f32>() + 2.0 * PAD
     }
 
-    /// How many scenes are in view. With more, they scroll. On a low screen there's less room for them, or the last ones would be out of
+    /// How many lines of scenes are in view by itself. With more, they scroll. On a low screen there's less room for them, or the last ones would be out of
     /// reach below its edge.
     pub(super) fn in_view(&self) -> usize {
         let free = self.high as f32 / self.ctx.pixels_per_point() - self.below();
         let fit = ((free + GAP) / (CARD_HIGH + GAP)).max(1.0) as usize;
-        self.kept.scenes.len().min(MANY).min(fit)
+        self.lines().min(MANY).min(fit)
     }
 
     /// There's a way back, but no scene that's on, and so no card for it: the first switch was cut short, or that scene was removed.
@@ -62,21 +116,24 @@ impl App {
 
     pub(super) fn main(&mut self, ui: &mut egui::Ui, sheet: Rect) {
         let area = sheet.shrink(PAD);
-        let (many, seen) = (self.kept.scenes.len(), self.in_view());
-        let cards = area.with_max_y(area.top() + Self::cards_high(seen));
-        let all = Self::cards_high(many);
+        let (many, across, high) = (self.kept.scenes.len(), self.across(), self.card_high());
+        let cards = area.with_max_y(area.bottom() + 2.0 * PAD - self.below());
+        let all = Self::cards_high(self.lines(), high);
+        // One that would be alone on the last line has all of it.
+        let rolls = all > cards.height() + 0.5;
+        let wide = (cards.width() - (across - 1) as f32 * GAP) / across as f32;
         let ctx = ui.ctx().clone();
         let mut scroll = ctx.data(|d| d.get_temp::<f32>(rolled())).unwrap_or(0.0);
-        let down = roll(ui, rolled().with("at"), &mut scroll, cards, all, CARD_HIGH + GAP);
+        let down = roll(ui, rolled().with("at"), &mut scroll, cards, all, high + GAP);
         ctx.data_mut(|d| d.insert_temp(rolled(), scroll));
-        let inner = if many > seen { part(ui, cards.expand(2.0)) } else { part(ui, ui.clip_rect()) };
+        let inner = if rolls { part(ui, cards.expand(2.0)) } else { part(ui, ui.clip_rect()) };
         for (at, scene) in self.kept.scenes.clone().into_iter().enumerate() {
-            let rect = Rect::from_min_size(cards.min + vec2(0.0, at as f32 * (CARD_HIGH + GAP) - down), vec2(cards.width(), CARD_HIGH));
+            let rect = Rect::from_min_size(cards.min + vec2((at % across) as f32 * (wide + GAP), (at / across) as f32 * (high + GAP) - down), vec2(if across > 1 && at + 1 == many && at % across == 0 { cards.width() } else { wide }, high));
             if rect.intersects(cards) {
                 self.scene_card(&inner, rect, &scene);
             }
         }
-        if many > seen {
+        if rolls {
             scroll_bar(ui.painter(), cards.expand2(vec2(7.0, 0.0)), all, down);
         }
         let mut below = cards.bottom() + GAP;
@@ -99,7 +156,7 @@ impl App {
 
     /// Something that was left out, on as many lines as it takes, and how high its row is.
     fn note(&self, words: &str) -> (std::sync::Arc<egui::Galley>, f32) {
-        let mut job = egui::text::LayoutJob::simple(words.to_owned(), medium(13.0), TEXT, WIDTH - 2.0 * PAD - 48.0);
+        let mut job = egui::text::LayoutJob::simple(words.to_owned(), medium(13.0), TEXT, pull::wide() - 2.0 * PAD - 48.0);
         job.wrap.max_rows = 4;
         let galley = self.ctx.fonts_mut(|fonts| fonts.layout_job(job));
         let one = galley.size().y / galley.rows.len().max(1) as f32;
@@ -136,7 +193,7 @@ impl App {
         let before = self.question.as_ref().filter(|q| q.id == scene.id).map(|q| q.apps.clone());
         let asks = before.is_some() || active && !self.still.is_empty();
         let top = pos2(rect.left() + IN, rect.top() + 26.0);
-        let foot = pos2(rect.left() + IN, rect.top() + FOOT);
+        let foot = pos2(rect.left() + IN, rect.bottom() - FOOT);
 
         // It comes a little closer when it's pointed at, and gives way when it's pressed. What's on it stays where it is.
         let can = self.run.is_none() && !asks;
@@ -144,7 +201,7 @@ impl App {
         let down = if can { pushed(ctx, &answer) } else { 0.0 };
         let grown = rect.expand(1.5 * lit - 2.5 * down);
         let alive = self.open && ctx.input(|i| i.focused) && (can && answer.hovered() && lately(ctx) || running.is_some());
-        self.living(painter, grown, rect.size(), CORNER, &self.backdrop(scene), answer.id, alive);
+        self.living(painter, grown, Self::made(rect.size()), CORNER, &self.backdrop(scene), answer.id, alive);
         glow(painter, grown, CORNER, 16, lit);
         let busy = motion::turn(ctx, answer.id.with("busy"), running.is_some(), motion::SMOOTH);
         let hush = motion::turn(ctx, answer.id.with("asks"), asks, motion::SMOOTH);
@@ -173,7 +230,7 @@ impl App {
         } else {
             // On its own, the name stands in the middle.
             let alone = !self.kept.details && !scene.idle() && running.is_none() && !(active && self.has_way_back());
-            let down = motion::follow(ctx, answer.id.with("name"), if alone { CARD_HIGH / 2.0 } else { 26.0 }, motion::SMOOTH);
+            let down = motion::follow(ctx, answer.id.with("name"), if alone { rect.height() / 2.0 } else { 26.0 }, motion::SMOOTH);
             let top = pos2(top.x, rect.top() + down);
             let named = &{
                 let mut named = painter.clone();

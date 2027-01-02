@@ -6,6 +6,7 @@ use popup::{
     menu::{self, Choice},
     motion, notice, paint,
     platform::{self, Event, Window},
+    pull,
 };
 use scenes::{
     backdrop::{self, Backdrop, Own},
@@ -493,6 +494,7 @@ impl App {
             let desk = scenes::pretend::World::default().desks.remove(1);
             app.kept.monitors.push(scenes::glow::Known { id: desk.id, name: "Side Display".into(), answers: true, area: Some(desk.whole), main: false });
         }
+        pull::remember(&platform::data_folder());
         platform::set_anchor(app.kept.anchor);
         platform::set_icon(tray_picture(), if demo { "Scenes demo" } else { NAME }.into());
         // What's typed is kept before it stops, should another start of it or Windows ask for that.
@@ -1598,6 +1600,10 @@ impl App {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         notice::drawn(&ctx);
+        pull::begin(&ctx, popup_page::WIDEST);
+        if !self.is_pulled() {
+            pull::plain();
+        }
         self.fetch_icons();
         let fits = self.fit(&ctx);
         if self.settings.is_some() {
@@ -1610,11 +1616,14 @@ impl App {
         }
         let whole = self.whole();
         let extra = self.extra();
-        let all = Rect::from_min_size(pos2(menu::across(&ctx, whole.x), 0.0), whole + vec2(0.0, extra)).shrink(ROOM);
+        let window = whole + vec2(0.0, extra);
+        let all = Rect::from_min_size(pull::corner(&ctx, window).unwrap_or(pos2(menu::across(&ctx, whole.x), 0.0)), window).shrink(ROOM);
         let sheet = notice::beside(&ctx, all, extra);
         let asks = notice::card_at(&ctx, all);
+        // Before the input is looked at, as this may ask the context something too.
+        let pulls = self.limits().is_some();
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)) && !asks.is_some_and(|card| card.contains(at)));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && (notice::on_badge(&self.updates, sheet, at) || pulls && pull::holds(i, sheet, at))) && !asks.is_some_and(|card| card.contains(at)));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
@@ -1664,6 +1673,11 @@ impl App {
                 self.page = Page::News;
             }
             if page == Page::Main && self.page == Page::Main && self.settings.is_none()
+                && let Some(limits) = self.limits()
+            {
+                pull::edges(ui, sheet, limits, |at| notice::on_badge(&self.updates, sheet, at));
+            }
+            if page == Page::Main && self.page == Page::Main && self.settings.is_none()
                 && let Some(answer) = notice::ask(ui, all, NAME, own_logo)
             {
                 self.updates.answer(answer);
@@ -1684,7 +1698,7 @@ impl App {
             ctx.request_repaint();
         }
         if !self.hushed && fits {
-            self.window.place(Some((size.x as i32, size.y as i32)));
+            pull::place(self.window, (size.x as i32, size.y as i32));
         }
     }
 
@@ -1760,6 +1774,7 @@ impl App {
     }
 
     fn close(&mut self) {
+        pull::let_go();
         if self.close_settings() {
             self.window.gather();
         } else if self.open && !motion::calm() {
@@ -1795,7 +1810,7 @@ impl App {
         self.ctx.data_mut(|d| d.remove_by_type::<TextureHandle>());
         // The settings may have been drawn smaller, and the popup isn't.
         let scale = self.ctx.pixels_per_point() / self.fitted;
-        let card = (popup_page::WHOLE_CARD * scale).round();
+        let card = (self.card_made() * scale).round();
         self.views.retain(|(_, wide, high, _), _| (*wide as f32, *high as f32) == (card.x, card.y));
         self.lives.clear();
         let worn: HashSet<&str> = self.kept.scenes.iter().flat_map(|s| s.opens.iter().chain(&s.closes).chain(&s.starts)).map(|app| app.name.as_str()).collect();

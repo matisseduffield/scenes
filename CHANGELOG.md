@@ -1,5 +1,11 @@
 # What's new in Scenes
 
+## 0.10.0 · 2 January 2027
+Pull the popup bigger
+- Drag any edge of the popup to make it bigger. Two clicks on the edge bring it back
+- More room shows bigger scenes, two beside each other
+- It keeps its size, and nothing changes until you pull it
+
 ## 0.9.0 · 2 January 2027
 A scene can come when Windows starts
 - Switch it on under "Starts by itself" on the scene you want. Only one scene can have it
